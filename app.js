@@ -3645,16 +3645,18 @@ function rcModel(ym, label){
     const cutoff = !lastSales ? null : (lastPromo && lastPromo < lastSales ? lastPromo : lastSales);
     if (cutoff) Object.values(prod).forEach(pr => Object.keys(pr.days).forEach(d => { if (d > cutoff) delete pr.days[d]; }));
     [...covered].forEach(d => { if (cutoff && d > cutoff) covered.delete(d); });
-    // No promo file yet: never show promos as ₹0. Use the projection's promo % of GMV, else last CM2 month's.
+    // No promo file yet: never show promos as ₹0.
+    // Promos = projected promos for the same days (actual = target). No projection: last CM2 month's promo % of GMV.
     let promoEst = null;
     if (promoMissing){
-      let rate = 0, src = '';
-      if (sn && +sn.gmv>0){ rate = (+sn.promos||0)/(+sn.gmv); src = proj.label+' projection'; }
-      else if (pv){ const t = totals(pv.e.skus, pv.e.nlcSkus, pv.e.config||cfg, pv.e.portalTotals, pv.e.nlcTotals); if (t.gmv>0){ rate = t.promos/t.gmv; src = pv.m+' actual (no projection saved)'; } }
-      let amt = 0;
-      Object.values(prod).forEach(pr => Object.values(pr.days).forEach(x => { x.promos = (x.gmv||0)*rate; amt += x.promos; x.cm2 = x.cm1 - x.promos - x.adsvis; }));
-      promoEst = { rate, src, amt };
-      M.warn.push(pLabel(p)+' promos not uploaded for '+rcLabel(ym)+': estimated at '+(rate*100).toFixed(2)+'% of GMV from '+(src||'nothing (no projection or earlier month)')+' = ₹'+fmt(amt)+'. Replaced by actuals as soon as the promo file is uploaded.');
+      const n = cutoff ? +cutoff.slice(8,10) : 0;
+      const gTot = Object.values(prod).reduce((a,pr)=>a+Object.values(pr.days).reduce((b,x)=>b+(x.gmv||0),0),0);
+      let amt = 0, src = '', how = '';
+      if (sn && +sn.promos>=0 && sn.promos!=null){ amt = (+sn.promos||0) * n / D; src = proj.label+' projection'; how = 'projected promos for 1–'+n; }
+      else if (pv){ const t = totals(pv.e.skus, pv.e.nlcSkus, pv.e.config||cfg, pv.e.portalTotals, pv.e.nlcTotals); if (t.gmv>0){ amt = gTot * t.promos/t.gmv; src = pv.m+' actual promo % (no projection saved)'; how = (t.promos/t.gmv*100).toFixed(2)+'% of GMV'; } }
+      Object.values(prod).forEach(pr => Object.values(pr.days).forEach(x => { x.promos = gTot>0 ? amt*(x.gmv||0)/gTot : 0; x.cm2 = x.cm1 - x.promos - x.adsvis; }));
+      promoEst = { amt, src, how };
+      M.warn.push(pLabel(p)+' promos not uploaded for '+rcLabel(ym)+': taken as '+how+' from '+(src||'nothing (no projection or earlier month)')+' = ₹'+fmt(amt)+', so CM2 is not overstated. Replaced by actuals as soon as the promo file is uploaded.');
     }
     M.portals[p] = { cfg, comm, tax, rates:{ de:rDE, lab:rLab, log:rLog }, prod, covered, lastDay: cutoff, lastSales, lastPromo, promoMissing, promoEst, av, avAt: adsvis[p] ? adsvis[p].at : '', snap: sn || null,
       noCost, noMaster, files:{ sales: sales?sales.files:[], promos: (promoD||promoR)?(promoD||promoR).files:[] } };
@@ -3684,6 +3686,7 @@ function rcProjFor(M, ps, days){
 // ── View ──────────────────────────────────────────────
 function viewRunning(){
   RC_CODE_IX = null;
+  if (S.rcSnapView && S.data[S.rcSnapView]) return rcSnapViewer(S.data[S.rcSnapView], S.rcSnapView);
   if (typeof ueLoadMap==='function' && !UE_MAP) ueLoadMap();
   const have = rcMonthsWithData();
   const now = new Date(), cur = now.getFullYear()+'-'+('0'+(now.getMonth()+1)).slice(-2);
@@ -3698,9 +3701,11 @@ function viewRunning(){
   const pSeg = '<div class="rc-seg">'+[...RC_P.map(p=>[p,pLabel(p)]),['all','All ⚠']].map(([v,l])=>'<button class="'+(S.rcPortal===v?'on':'')+'"'+(v==='all'?' title="Combined view: can be understated when a portal\'s files are late"':'')+' onclick="S.rcPortal=\''+v+'\';render()">'+l+'</button>').join('')+'</div>';
   const mSel = '<select class="msel" onchange="S.rcMonth=this.value;render()">'+opts.map(m=>'<option value="'+m+'"'+(m===ym?' selected':'')+'>'+rcLabel(m)+(have.includes(m)?'':' (No Uploads)')+'</option>').join('')+'</select>';
   const lSel = '<div class="rc-seg" title="Projection to compare against">'+RC_SCEN.map(sc => { const ok = M.proj.labels.includes(sc); return '<button class="'+(sc===M.proj.label?'on':'')+'"'+(ok?' onclick="S.rcLabel=\''+sc+'\';render()"':' disabled style="opacity:.45;cursor:not-allowed" title="'+sc+' not saved for this month"')+'>'+sc.replace(' Case','')+'</button>'; }).join('')+'</div>';
-  const upBtn = isAdmin ? '<button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="S.rcUpOpen=!S.rcUpOpen;render()">⬆ Upload weekly files</button>' : '';
+  const upBtn = (isAdmin ? '<button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="S.rcUpOpen=!S.rcUpOpen;render()">⬆ Upload weekly files</button>' : '')
+    + '<button class="btn btn-outline btn-sm" onclick="S.rcSnapOpen=!S.rcSnapOpen;render()">📸 Snapshots ('+rcSnapList(ym).length+')</button>';
   let h = rcCss()+'<div class="ph"><div><div class="ph-title">Running CM2 <span class="rc-draft">DRAFT</span></div><div class="ph-sub">'+rcLabel(ym)+' · Weekly Portal Files vs Projection'+(M.proj.label?' · Compared with '+M.proj.label+' projection':' · No Base, Best or Worst Case projection saved yet')+'</div></div><div class="ph-right" style="gap:8px;flex-wrap:wrap">'+pSeg+mSel+lSel+upBtn+'</div></div>';
   if (isAdmin && (S.rcUpOpen || RC_UP)) h += rcUploadCard(ym);
+  if (S.rcSnapOpen) h += rcSnapCard(ym, M);
   h += rcCompareBanner(M, ps) + rcStatusCard(M);
   const anyData = RC_P.some(p => M.portals[p].covered.size);
   if (!anyData) return h + '<div class="card empty"><div class="eicon">🏃</div><p>No weekly files uploaded for '+rcLabel(ym)+' yet.'+(isAdmin?'<br>Click <b>⬆ Upload weekly files</b> to start.':'')+'</p></div>';
@@ -3720,7 +3725,7 @@ function rcCss(){
    +'.rc-banner{background:#EAF4F2;border:1.5px solid #9FD3C6;color:var(--green);border-radius:10px;padding:12px 16px;margin:0 0 16px;font-size:13.5px;font-weight:600}.rc-banner.warn{background:#FFF7E6;border-color:#F5C979;color:#8A5A00}'
    +'.rc-asof{font-size:15px;margin-top:6px;color:var(--tx)}.rc-dates{margin:6px 0 0 18px;font-size:12px;font-weight:500;color:var(--tx2)}.rc-dates li{margin:2px 0}'
    +'.rc-sm{font-size:11px;color:var(--tx3);font-weight:500}.rc-t{color:#5B7A7A;background:#F7FAFA}.rc-gap{font-weight:700}.rc-cmp th{white-space:nowrap}.rc-grp th{background:#E9F1F0!important;color:var(--green)!important;border-bottom:1px solid var(--border)}'
-   +'.rc-tag{display:inline-block;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:700}.rc-tag.ok{background:#E6F7F1;color:var(--pos)}.rc-tag.bad{background:#FEE9EB;color:var(--neg)}'
+   +'.rc-tag{display:inline-block;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:700}.rc-tag.warn{background:#FFF0D1;color:#9A5B00;border:1px solid #F5C979}.rc-tag.ok{background:#E6F7F1;color:var(--pos)}.rc-tag.bad{background:#FEE9EB;color:var(--neg)}'
    +'.rc-drop{border:2px dashed var(--border);border-radius:10px;padding:18px;text-align:center;color:var(--tx3);font-size:13px;margin:0 18px 14px}</style>';
 }
 const rcVar = (act, tgt, cost) => { if (!tgt) return ''; const d = (act-tgt)/Math.abs(tgt)*100; const good = cost ? d<=0 : d>=0; return '<span class="'+(good?'rc-up':'rc-dn')+'">'+(d>=0?'▲ ':'▼ ')+Math.abs(d).toFixed(1)+'%</span>'; };
@@ -3762,7 +3767,7 @@ function rcBrief(M, ps){
     const pp = A.gmv>0 ? A.promos/A.gmv*100 : 0, tp = T.gmv>0 ? T.promos/T.gmv*100 : null;
     if (T.has){
       const g = (A.gmv-T.gmv)/T.gmv*100;
-      pts.push('<b>'+pLabel(p)+'</b>: GMV '+(g>=0?'ahead of':'behind')+' target by '+Math.abs(g).toFixed(1)+'%. Promos at '+pp.toFixed(1)+'% of GMV vs '+tp.toFixed(1)+'% planned'+(pp>tp+0.5?', trim promos.':pp<tp-0.5?', room to push promos if sales lag.':'.')+' CM2 '+fmtPct(A.ns>0?A.cm2/A.ns*100:0)+' vs '+fmtPct(T.ns>0?T.cm2/T.ns*100:0)+' planned.');
+      pts.push('<b>'+pLabel(p)+'</b>: GMV '+(g>=0?'ahead of':'behind')+' target by '+Math.abs(g).toFixed(1)+'%. Promos at '+pp.toFixed(1)+'% of GMV vs '+tp.toFixed(1)+'% planned'+(pp>tp+0.5?', trim promos.':pp<tp-0.5?', room to push promos if sales lag.':'.')+' CM2 '+fmtPct(A.ns>0?A.cm2/A.ns*100:0)+' vs '+fmtPct(T.ns>0?T.cm2/T.ns*100:0)+' planned.'+(M.portals[p].promoMissing?' <b style="color:#9A5B00">⚠ Promos and CM2 are provisional: upload '+pLabel(p)+' promos.</b>':''));
     } else pts.push('<b>'+pLabel(p)+'</b>: GMV '+fmtL(A.gmv)+', promos '+pp.toFixed(1)+'% of GMV, CM2 '+fmtPct(A.ns>0?A.cm2/A.ns*100:0)+' of NS.');
   });
   // products losing money and biggest movers
@@ -3781,7 +3786,7 @@ function rcCompareBanner(M, ps){
   const n = last ? +last.slice(8,10) : 0;
   // per portal: sales till, promos till, analysed till
   const lines = ps.filter(p => M.portals[p].lastSales).map(p => { const P = M.portals[p];
-    const promo = p==='blinkit' ? 'in sales file' : P.promoMissing ? '<b style="color:#9A6B00">not uploaded · estimated at '+((P.promoEst&&P.promoEst.rate||0)*100).toFixed(2)+'% of GMV ('+(P.promoEst?P.promoEst.src:'')+')</b>' : 'till '+dd(P.lastPromo);
+    const promo = p==='blinkit' ? 'in sales file' : P.promoMissing ? '<b style="color:#9A6B00">not uploaded · taken as '+(P.promoEst?P.promoEst.how+' ('+P.promoEst.src+')':'')+'</b>' : 'till '+dd(P.lastPromo);
     const cut = P.lastSales && P.lastDay && P.lastDay < P.lastSales ? ' → <b>cut to '+dd(P.lastDay)+'</b> so sales and promos match' : '';
     return '<li><b>'+pLabel(p)+'</b>: sales till '+dd(P.lastSales)+' · promos '+promo+cut+'</li>'; }).join('');
   const dates = ps.map(p=>M.portals[p].lastDay).filter(Boolean);
@@ -3794,7 +3799,8 @@ function rcCompareBanner(M, ps){
     + (n ? '<div class="rc-asof">Variance analysed up to <b>'+dd(last)+' '+M.ym.slice(0,4)+'</b> ('+n+' of '+M.D+' days)</div>' : '')
     + (lines ? '<ul class="rc-dates">'+lines+'</ul>' : '')
     + (M.proj.label ? '<div style="font-size:11.5px;font-weight:500;margin-top:3px">Target for any period = monthly projection × days in that period ÷ '+M.D+'.'+(miss.length?' <b style="color:var(--neg)">'+miss.join(', ')+' not in this projection, so no target.</b>':'')+'</div>' : '')
-    + '</div>' + allWarn;
+    + '</div>' + allWarn
+    + (ps.length===1 && M.portals[ps[0]].promoMissing ? '<div class="rc-banner warn" style="margin:8px 0 0;border-color:#F5C979">⚠ <b>Please upload '+pLabel(ps[0])+' promos.</b> Promos are currently taken from the projection, so Promos and CM2 show <b>no plan status</b> until the actual promo file is uploaded. GMV and Net Sales are actuals.</div>' : '');
 }
 // Actual vs target, month to date, one line per measure
 function rcScorecard(M, ps){
@@ -3816,7 +3822,12 @@ function rcScorecard(M, ps){
   const rows = lines.map(([l,a,t,f,cost,ty]) => {
     if (est.length && /^Promos/.test(l)) l += ' <span class="rc-tag" style="background:#FFF4D6;color:#9A6B00">Estimated · '+est.map(pLabel).join(', ')+'</span>';
     let gap = '—', st = '<span style="color:var(--tx3)">—</span>';
-    if (T.has){
+    const provisional = est.length && /^(Promos|CM2)/.test(l);
+    if (T.has && provisional){
+      const d = a - t;
+      gap = '<span style="color:var(--tx3);font-style:italic">'+(d>=0?'+':'−')+(ty==='pct'?Math.abs(d).toFixed(2)+' pp':'₹'+fmt(Math.abs(d)))+' (provisional)</span>';
+      st = '<span class="rc-tag warn">⚠ Upload '+est.map(pLabel).join(', ')+' promos</span>';
+    } else if (T.has){
       const d = a - t, good = cost ? d<=0 : d>=0;
       gap = '<span class="'+(good?'rc-up':'rc-dn')+'">'+(d>=0?'+':'−')+(ty==='pct'?Math.abs(d).toFixed(2)+' pp':'₹'+fmt(Math.abs(d)))+'</span>'+(ty==='amt'&&t?' <span class="rc-sm">('+(d>=0?'+':'−')+Math.abs(d/Math.abs(t)*100).toFixed(1)+'%)</span>':'');
       st = good ? '<span class="rc-tag ok">'+(cost?'Within plan':'On / above plan')+'</span>' : '<span class="rc-tag bad">'+(cost?'Over plan':'Below plan')+'</span>';
@@ -3834,7 +3845,7 @@ const rcGapCell = (a, t, cost, has) => {
 };
 function rcWeekTable(M, ps){
   const has = M.proj.label && ps.some(p => M.proj.snaps[p]);
-  const lastA = rcLast(M, ps);
+  const lastA = rcLast(M, ps), estW = ps.some(p => M.portals[p].promoMissing);
   const rows = M.weeks.map(w => {
     const to = lastA && lastA < w.to ? lastA : w.to, dn = lastA && lastA >= w.from ? +to.slice(8) - +w.from.slice(8) + 1 : 0;
     const covered = dn > 0 && ps.some(p => [...M.portals[p].covered].some(d => d>=w.from && d<=to));
@@ -3843,7 +3854,7 @@ function rcWeekTable(M, ps){
     const pc = (a,b) => b>0 ? fmtPct(a/b*100) : '—';
     return '<tr'+(covered?'':' style="color:var(--tx3)"')+'><td><b>W'+w.n+'</b> · '+(+w.from.slice(8))+'–'+(+w.to.slice(8))+' <span class="rc-sm">('+w.days+'d)</span>'+(covered && dn<w.days?'<div class="rc-sm" style="color:#9A6B00">analysed '+(+w.from.slice(8))+'–'+(+to.slice(8))+' only ('+dn+'d)</div>':'')+'</td>'
       + '<td class="r"><b>'+v(A.gmv)+'</b></td><td class="r rc-t">'+t(T.gmv)+'</td>'+(covered?rcGapCell(A.gmv,T.gmv,false,has):'<td class="r rc-gap">—</td>')
-      + '<td class="r"><b>'+v(A.promos)+'</b></td><td class="r rc-t">'+t(T.promos)+'</td>'+(covered?rcGapCell(A.promos,T.promos,true,has):'<td class="r rc-gap">—</td>')
+      + '<td class="r"><b>'+v(A.promos)+'</b></td><td class="r rc-t">'+t(T.promos)+'</td>'+(covered&&estW?'<td class="r rc-gap" style="color:#9A5B00">⚠ estimated</td>':covered?rcGapCell(A.promos,T.promos,true,has):'<td class="r rc-gap">—</td>')
       + '<td class="r">'+v(A.adsvis)+'</td><td class="r rc-t">'+t(T.adsvis)+'</td>'
       + '<td class="r"><b>'+v(A.cm2)+'</b></td><td class="r rc-t">'+t(T.cm2)+'</td>'
       + '<td class="r">'+(covered&&A.ns>0?'<span class="pill '+(A.cm2>=0?'pos':'neg')+'">'+fmtPct(A.cm2/A.ns*100)+'</span>':'—')+'</td><td class="r rc-t">'+(has?pc(T.cm2,T.ns):'—')+'</td></tr>';
@@ -3987,6 +3998,119 @@ function rcNlcSet(ek, on){
   render();
 }
 function rcNlcPrice(ek, v){ const k = decodeURIComponent(ek); if (RC_UP && RC_UP.nlc && RC_UP.nlc[k]) RC_UP.nlc[k].price = +v; }
+
+// ── Snapshots: frozen copy of Actual vs Projection, kept for the record ──
+// Stored as rcsnap_<YYYY-MM>_<time> chunks. Uploads or projections changing later never alter a saved snapshot.
+function rcSnapList(ym){ return Object.keys(S.data).filter(k => k.indexOf('rcsnap_'+ym+'_')===0 && S.data[k]).sort().reverse(); }
+function rcScopeData(M, ps){
+  const last = rcLast(M, ps); if (!last) return null;
+  const n = +last.slice(8,10), A = rcSum(M, ps, M.ym+'-01', last), T = rcProjFor(M, ps, n), F = rcProjFor(M, ps, M.D);
+  const pctN = (a,b) => b ? a/b*100 : 0;
+  const est = ps.filter(p => M.portals[p].promoMissing).map(pLabel);
+  const score = [
+    ['GMV', A.gmv, T.gmv, F.gmv, false, 'amt'], ['Net Sales', A.ns, T.ns, F.ns, false, 'amt'],
+    ['Promos', A.promos, T.promos, F.promos, true, 'amt'], ['Promos % of GMV', pctN(A.promos,A.gmv), pctN(T.promos,T.gmv), pctN(F.promos,F.gmv), true, 'pct'],
+    ['Ads + Visibility', A.adsvis, T.adsvis, F.adsvis, true, 'amt'], ['CM1', A.cm1, T.cm1, F.cm1, false, 'amt'],
+    ['CM2', A.cm2, T.cm2, F.cm2, false, 'amt'], ['CM2 % of Net Sales', pctN(A.cm2,A.ns), pctN(T.cm2,T.ns), pctN(F.cm2,F.ns), false, 'pct'],
+  ].map(([l,a,t,f,cost,ty]) => {
+    let status = '—';
+    if (T.has){ const good = cost ? a<=t : a>=t; status = (est.length && /^(Promos|CM2)/.test(l)) ? 'Provisional: upload '+est.join(', ')+' promos' : good ? (cost?'Within plan':'On / above plan') : (cost?'Over plan':'Below plan'); }
+    return { measure:l, projectedMonth:T.has?f:null, target:T.has?t:null, actual:a, gap:T.has?a-t:null, type:ty, status };
+  });
+  const weeks = M.weeks.map(w => {
+    const to = last < w.to ? last : w.to, dn = last >= w.from ? +to.slice(8) - +w.from.slice(8) + 1 : 0;
+    const a = dn>0 ? rcSum(M, ps, w.from, to) : rcBlank(), t = rcProjFor(M, ps, dn>0?dn:w.days);
+    return { week:'W'+w.n, from:w.from, to:w.to, analysedTo: dn>0?to:null, days:dn, gmvA:a.gmv, gmvT:t.has?t.gmv:null, nsA:a.ns, nsT:t.has?t.ns:null, promoA:a.promos, promoT:t.has?t.promos:null, avA:a.adsvis, avT:t.has?t.adsvis:null, cm1A:a.cm1, cm2A:a.cm2, cm2T:t.has?t.cm2:null };
+  });
+  const f = n/M.D, prods = {};
+  const get = l => prods[l] = prods[l] || { a:rcBlank(), t:{ gmv:0, cm2:0, promos:0, ns:0, qty:0 }, nlc:false };
+  ps.forEach(p => {
+    Object.values(M.portals[p].prod).forEach(pr => { const a = rcSum(M,[p],M.ym+'-01',last,pr.key); const o = get(pr.label); RC_K.forEach(k=>o.a[k]+=a[k]); o.nlc = o.nlc||pr.nlc; });
+    const sn = M.proj.snaps[p];
+    (sn && sn.skus || []).forEach(sk => { const m = (typeof ueMapLookup==='function' && UE_MAP && UE_MAP.exact) ? ueMapLookup(p, sk.name) : null;
+      const o = get(m ? m.master+(m.pack?' · '+m.pack:'') : (sk.name||'')); o.t.gmv += (+sk.gmv||0)*f; o.t.cm2 += (+sk.cm2||0)*f; o.t.promos += (+sk.promos||0)*f; o.t.ns += (+sk.netSales||0)*f; o.t.qty += (+sk.qty||0)*f; });
+  });
+  const products = Object.entries(prods).sort((a,b)=>b[1].a.gmv-a[1].a.gmv).map(([l,o]) => ({ product:l, nlc:o.nlc, qtyA:o.a.qty, qtyT:o.t.qty, gmvA:o.a.gmv, gmvT:o.t.gmv, nsA:o.a.ns, nsT:o.t.ns, cogsA:o.a.cogs, promoA:o.a.promos, promoT:o.t.promos, avA:o.a.adsvis, cm1A:o.a.cm1, cm2A:o.a.cm2, cm2T:o.t.cm2 }));
+  return { analysedTo:last, days:n, hasTarget:T.has, est, score, weeks, products };
+}
+async function rcSnapSave(){
+  const ym = S.rcMonth, M = rcModel(ym, S.rcLabel);
+  const scopes = {};
+  RC_P.forEach(p => { if (M.portals[p].lastDay) scopes[p] = rcScopeData(M, [p]); });
+  scopes.all = rcScopeData(M, RC_P);
+  if (!Object.values(scopes).some(Boolean)){ toast('Nothing uploaded for '+rcLabel(ym)+' to snapshot','err'); return; }
+  const note = (document.getElementById('rc-snap-note')||{}).value || '';
+  const at = new Date();
+  const snap = { ym, at: at.toISOString(), atLabel: at.toLocaleString('en-IN',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}), note,
+    scenario: M.proj.label || null, projection: M.proj.label ? M.proj.snaps : null,
+    portals: Object.fromEntries(RC_P.map(p => { const P = M.portals[p]; return [p, { lastSales:P.lastSales, lastPromo:P.lastPromo, analysedTo:P.lastDay, promoMissing:P.promoMissing, promoEst:P.promoEst||null, adsVisToDate:P.av, adsVisEnteredOn:P.avAt, rates:P.rates, commission:P.comm, gst:P.tax, files:P.files }]; })),
+    warnings: M.warn, scopes };
+  const key = 'rcsnap_'+ym+'_'+at.toISOString().replace(/[^0-9]/g,'').slice(0,14);
+  const r = await saveChunk('cm2_chunk_'+key, snap);
+  if (!r.ok){ toast('Snapshot not saved: '+(r.err||''),'err'); return; }
+  S.data[key] = snap; toast('📸 Snapshot saved · '+snap.atLabel); render();
+}
+async function rcSnapDelete(key){
+  if (!confirm('Delete this snapshot? It cannot be recovered.')) return;
+  await fetch(SHEET_IMPORT_URL+'?action=deleteChunk&chunkKey='+encodeURIComponent('cm2_chunk_'+key),{cache:'no-store'}).catch(()=>{});
+  delete S.data[key]; toast('Snapshot deleted'); render();
+}
+function rcSnapCard(ym, M){
+  const list = rcSnapList(ym);
+  const rows = list.map(k => { const sn = S.data[k];
+    const dates = RC_P.filter(p => sn.portals[p] && sn.portals[p].analysedTo).map(p => pLabel(p)+' '+(+sn.portals[p].analysedTo.slice(8))).join(' · ');
+    return '<tr><td><b>'+rcEsc(sn.atLabel)+'</b></td><td>'+(sn.scenario?rcEsc(sn.scenario):'<span class="rc-sm">no projection</span>')+'</td><td>'+dates+'</td><td style="white-space:normal">'+rcEsc(sn.note||'')+'</td>'
+      + '<td class="r" style="white-space:nowrap"><button class="btn btn-outline btn-sm" onclick="S.rcSnapView=\''+k+'\';S.rcSnapScope=\'blinkit\';render()">View</button> <button class="btn btn-outline btn-sm" onclick="rcSnapExcel(\''+k+'\')">⬇ Excel</button>'+(isAdmin?' <button class="btn btn-outline btn-sm" style="color:var(--neg)" onclick="rcSnapDelete(\''+k+'\')">🗑</button>':'')+'</td></tr>'; }).join('');
+  return '<div class="card tcard mb20" style="border:1.5px solid #9FD3C6"><div class="thead-row"><div class="thead-title">📸 Snapshots · '+rcLabel(ym)+'</div><div class="rc-sm">A snapshot freezes everything on this page as it is now, for the record. Later uploads or projection changes do not alter it.</div></div>'
+    + '<div style="padding:12px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input id="rc-snap-note" class="rc-in wide" style="width:380px" placeholder="Note (optional), e.g. Week 4 review with Aditya"><button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="rcSnapSave()">📸 Save snapshot now'+(M.proj.label?' · vs '+M.proj.label:'')+'</button></div>'
+    + (rows ? '<div class="twrap" style="max-height:none"><table class="dash-tbl"><thead><tr><th>Saved</th><th>Compared with</th><th>Analysed up to</th><th>Note</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>' : '<div class="rc-sm" style="padding:0 18px 14px">No snapshots saved for '+rcLabel(ym)+' yet.</div>')
+    + '</div>';
+}
+function rcSnapViewer(sn, key){
+  const sc = S.rcSnapScope && sn.scopes[S.rcSnapScope] ? S.rcSnapScope : (Object.keys(sn.scopes).find(k => sn.scopes[k]) || 'all');
+  const d = sn.scopes[sc];
+  const seg = '<div class="rc-seg">'+[...RC_P,'all'].filter(k=>sn.scopes[k]).map(k=>'<button class="'+(k===sc?'on':'')+'" onclick="S.rcSnapScope=\''+k+'\';render()">'+(k==='all'?'All ⚠':pLabel(k))+'</button>').join('')+'</div>';
+  const fv = (v,t) => v==null ? '—' : t==='pct' ? fmtPct(v) : '₹'+fmt(v);
+  const dd = x => x ? +x.slice(8)+' '+RC_MN[+x.slice(5,7)-1].slice(0,3) : '—';
+  const pInfo = RC_P.filter(p => sn.portals[p] && sn.portals[p].lastSales).map(p => { const P = sn.portals[p];
+    return '<li><b>'+pLabel(p)+'</b>: sales till '+dd(P.lastSales)+' · promos '+(p==='blinkit'?'in sales file':P.promoMissing?'not uploaded (taken as '+(P.promoEst?P.promoEst.how:'')+')':'till '+dd(P.lastPromo))+' · analysed to '+dd(P.analysedTo)+' · Ads + Vis entered ₹'+fmt(P.adsVisToDate||0)+'</li>'; }).join('');
+  let h = rcCss()+'<div class="ph"><div><div class="ph-title">📸 Snapshot · '+rcLabel(sn.ym)+' <span class="rc-draft">FROZEN</span></div><div class="ph-sub">Saved '+rcEsc(sn.atLabel)+' · compared with '+(sn.scenario||'no projection')+(sn.note?' · '+rcEsc(sn.note):'')+'</div></div>'
+    + '<div class="ph-right" style="gap:8px">'+seg+'<button class="btn btn-outline btn-sm" onclick="rcSnapExcel(\''+key+'\')">⬇ Excel</button><button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="S.rcSnapView=null;render()">← Back to live view</button></div></div>'
+    + '<div class="rc-banner">Variance analysed up to <b>'+dd(d && d.analysedTo)+'</b> ('+(d?d.days:0)+' days)<ul class="rc-dates">'+pInfo+'</ul></div>'
+    + ((sn.warnings||[]).length ? '<div class="ue-map-bar warn" style="margin:0 0 14px">'+sn.warnings.map(rcEsc).join(' · ')+'</div>' : '');
+  if (!d) return h + '<div class="card empty">No data for this scope in the snapshot.</div>';
+  h += '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Scorecard · '+(sc==='all'?'All portals':pLabel(sc))+'</div></div><div class="twrap"><table class="dash-tbl rc-cmp"><thead><tr><th>Measure</th><th class="r">Projected · full month</th><th class="r">Target · to date</th><th class="r">Actual · to date</th><th class="r">Gap</th><th class="c">Status</th></tr></thead><tbody>'
+    + d.score.map(x => '<tr><td><b>'+x.measure+'</b></td><td class="r">'+fv(x.projectedMonth,x.type)+'</td><td class="r">'+fv(x.target,x.type)+'</td><td class="r"><b>'+fv(x.actual,x.type)+'</b></td><td class="r">'+(x.gap==null?'—':(x.gap>=0?'+':'−')+(x.type==='pct'?Math.abs(x.gap).toFixed(2)+' pp':'₹'+fmt(Math.abs(x.gap))))+'</td><td class="c">'+rcEsc(x.status)+'</td></tr>').join('')+'</tbody></table></div></div>';
+  h += '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Week by week</div></div><div class="twrap"><table class="dash-tbl rc-cmp"><thead><tr><th>Week</th><th class="r">GMV Actual</th><th class="r">GMV Target</th><th class="r">Promos Actual</th><th class="r">Promos Target</th><th class="r">Ads + Vis</th><th class="r">CM2 Actual</th><th class="r">CM2 Target</th></tr></thead><tbody>'
+    + d.weeks.map(w => '<tr><td><b>'+w.week+'</b> · '+(+w.from.slice(8))+'–'+(+w.to.slice(8))+(w.days&&w.analysedTo&&w.analysedTo<w.to?' <span class="rc-sm">(to '+(+w.analysedTo.slice(8))+')</span>':'')+'</td><td class="r">'+(w.days?fv(w.gmvA):'—')+'</td><td class="r rc-t">'+fv(w.gmvT)+'</td><td class="r">'+(w.days?fv(w.promoA):'—')+'</td><td class="r rc-t">'+fv(w.promoT)+'</td><td class="r">'+(w.days?fv(w.avA):'—')+'</td><td class="r">'+(w.days?fv(w.cm2A):'—')+'</td><td class="r rc-t">'+fv(w.cm2T)+'</td></tr>').join('')+'</tbody></table></div></div>';
+  h += '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Products · to date</div></div><div class="twrap"><table class="dash-tbl rc-cmp"><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">GMV Actual</th><th class="r">GMV Target</th><th class="r">Promos</th><th class="r">Ads + Vis</th><th class="r">CM2 Actual</th><th class="r">CM2 Target</th></tr></thead><tbody>'
+    + d.products.map(x => '<tr><td>'+(x.nlc?'<span class="ntag">NLC</span> ':'')+rcEsc(x.product)+'</td><td class="r">'+fmt(x.qtyA)+'</td><td class="r">'+fv(x.gmvA)+'</td><td class="r rc-t">'+(d.hasTarget?fv(x.gmvT):'—')+'</td><td class="r">'+fv(x.promoA)+'</td><td class="r">'+fv(x.avA)+'</td><td class="r">'+fv(x.cm2A)+'</td><td class="r rc-t">'+(d.hasTarget?fv(x.cm2T):'—')+'</td></tr>').join('')+'</tbody></table></div></div>';
+  return h;
+}
+// Excel of a snapshot: one sheet per view, plus details of files, dates and assumptions
+function rcSnapExcel(key){
+  const sn = S.data[key]; if (!sn) return;
+  rcLoadXLSX().then(() => {
+    const wb = XLSX.utils.book_new(), r2 = v => v==null ? '' : Math.round(v*100)/100;
+    const info = [['Running CM2 snapshot', rcLabel(sn.ym)], ['Saved', sn.atLabel], ['Compared with', sn.scenario||'No projection'], ['Note', sn.note||''], [],
+      ['Portal','Sales till','Promos till','Analysed up to','Promos missing?','Promos taken as','Ads + Vis entered (₹, to date)','Entered on','Commission %','GST %','Direct Exp % NS','Labour % NS','Logistics % NS','Sales files','Promo files']];
+    RC_P.forEach(p => { const P = sn.portals[p]; if (!P) return;
+      info.push([pLabel(p), P.lastSales||'', p==='blinkit'?'in sales file':(P.lastPromo||''), P.analysedTo||'', P.promoMissing?'Yes':'No', P.promoEst?P.promoEst.how+' ('+P.promoEst.src+') = ₹'+fmt(P.promoEst.amt):'', P.adsVisToDate||0, P.adsVisEnteredOn||'',
+        r2((P.commission||0)*100), r2((P.gst||0)*100), r2((P.rates||{}).de*100), r2((P.rates||{}).lab*100), r2((P.rates||{}).log*100),
+        ((P.files||{}).sales||[]).map(f=>f.file+' ('+f.from+' to '+f.to+')').join('; '), ((P.files||{}).promos||[]).map(f=>f.file+' ('+f.from+' to '+f.to+')').join('; ')]); });
+    if ((sn.warnings||[]).length){ info.push([]); info.push(['Warnings']); sn.warnings.forEach(w => info.push([w])); }
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(info), 'Details');
+    [...RC_P,'all'].forEach(sc => { const d = sn.scopes[sc]; if (!d) return; const nm = sc==='all' ? 'All portals' : pLabel(sc);
+      const a = [[nm+' · analysed up to '+d.analysedTo+' ('+d.days+' days)'+(sc==='all'?' · indicative only':'')], [], ['Measure','Projected full month','Target to date','Actual to date','Gap (Actual − Target)','Status']];
+      d.score.forEach(x => a.push([x.measure, r2(x.projectedMonth), r2(x.target), r2(x.actual), r2(x.gap), x.status]));
+      a.push([], ['Week','From','To','Analysed to','Days','GMV Actual','GMV Target','Net Sales Actual','Net Sales Target','Promos Actual','Promos Target','Ads + Vis Actual','Ads + Vis Target','CM1 Actual','CM2 Actual','CM2 Target']);
+      d.weeks.forEach(w => a.push([w.week, w.from, w.to, w.analysedTo||'', w.days, r2(w.gmvA), r2(w.gmvT), r2(w.nsA), r2(w.nsT), r2(w.promoA), r2(w.promoT), r2(w.avA), r2(w.avT), r2(w.cm1A), r2(w.cm2A), r2(w.cm2T)]));
+      a.push([], ['Product','NLC','Qty Actual','Qty Target','GMV Actual','GMV Target','Net Sales Actual','Net Sales Target','COGS Actual','Promos Actual','Promos Target','Ads + Vis Actual','CM1 Actual','CM2 Actual','CM2 Target']);
+      d.products.forEach(x => a.push([x.product, x.nlc?'Yes':'', r2(x.qtyA), r2(x.qtyT), r2(x.gmvA), r2(x.gmvT), r2(x.nsA), r2(x.nsT), r2(x.cogsA), r2(x.promoA), r2(x.promoT), r2(x.avA), r2(x.cm1A), r2(x.cm2A), r2(x.cm2T)]));
+      const ws = XLSX.utils.aoa_to_sheet(a); ws['!cols'] = [{wch:46}].concat(Array(15).fill({wch:16})); XLSX.utils.book_append_sheet(wb, ws, nm); });
+    XLSX.writeFile(wb, 'Running_CM2_'+rcLabel(sn.ym).replace(' ','_')+'_snapshot_'+sn.at.slice(0,16).replace(/[^0-9]/g,'')+'.xlsx');
+  }).catch(e => toast(e.message,'err'));
+}
 
 // ── Enter Data hint: product tagged NLC by the ecom team but entered as regular (or the reverse) ──
 function rcNlcWarn(monthLabel){
