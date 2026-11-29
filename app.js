@@ -3645,8 +3645,18 @@ function rcModel(ym, label){
     const cutoff = !lastSales ? null : (lastPromo && lastPromo < lastSales ? lastPromo : lastSales);
     if (cutoff) Object.values(prod).forEach(pr => Object.keys(pr.days).forEach(d => { if (d > cutoff) delete pr.days[d]; }));
     [...covered].forEach(d => { if (cutoff && d > cutoff) covered.delete(d); });
-    if (promoMissing) M.warn.push(pLabel(p)+' promos not uploaded for '+rcLabel(ym)+': promos counted as ₹0, so CM2 is overstated');
-    M.portals[p] = { cfg, comm, tax, rates:{ de:rDE, lab:rLab, log:rLog }, prod, covered, lastDay: cutoff, lastSales, lastPromo, promoMissing, av, avAt: adsvis[p] ? adsvis[p].at : '', snap: sn || null,
+    // No promo file yet: never show promos as ₹0. Use the projection's promo % of GMV, else last CM2 month's.
+    let promoEst = null;
+    if (promoMissing){
+      let rate = 0, src = '';
+      if (sn && +sn.gmv>0){ rate = (+sn.promos||0)/(+sn.gmv); src = proj.label+' projection'; }
+      else if (pv){ const t = totals(pv.e.skus, pv.e.nlcSkus, pv.e.config||cfg, pv.e.portalTotals, pv.e.nlcTotals); if (t.gmv>0){ rate = t.promos/t.gmv; src = pv.m+' actual (no projection saved)'; } }
+      let amt = 0;
+      Object.values(prod).forEach(pr => Object.values(pr.days).forEach(x => { x.promos = (x.gmv||0)*rate; amt += x.promos; x.cm2 = x.cm1 - x.promos - x.adsvis; }));
+      promoEst = { rate, src, amt };
+      M.warn.push(pLabel(p)+' promos not uploaded for '+rcLabel(ym)+': estimated at '+(rate*100).toFixed(2)+'% of GMV from '+(src||'nothing (no projection or earlier month)')+' = ₹'+fmt(amt)+'. Replaced by actuals as soon as the promo file is uploaded.');
+    }
+    M.portals[p] = { cfg, comm, tax, rates:{ de:rDE, lab:rLab, log:rLog }, prod, covered, lastDay: cutoff, lastSales, lastPromo, promoMissing, promoEst, av, avAt: adsvis[p] ? adsvis[p].at : '', snap: sn || null,
       noCost, noMaster, files:{ sales: sales?sales.files:[], promos: (promoD||promoR)?(promoD||promoR).files:[] } };
     if (Object.keys(noMaster).length) M.warn.push(pLabel(p)+': '+Object.keys(noMaster).length+' product code(s) not identified');
     if (Object.keys(noCost).length) M.warn.push(pLabel(p)+': no cost for '+Object.values(noCost).join(', '));
@@ -3771,11 +3781,11 @@ function rcCompareBanner(M, ps){
   const n = last ? +last.slice(8,10) : 0;
   // per portal: sales till, promos till, analysed till
   const lines = ps.filter(p => M.portals[p].lastSales).map(p => { const P = M.portals[p];
-    const promo = p==='blinkit' ? 'in sales file' : P.promoMissing ? '<b style="color:var(--neg)">not uploaded</b>' : 'till '+dd(P.lastPromo);
+    const promo = p==='blinkit' ? 'in sales file' : P.promoMissing ? '<b style="color:#9A6B00">not uploaded · estimated at '+((P.promoEst&&P.promoEst.rate||0)*100).toFixed(2)+'% of GMV ('+(P.promoEst?P.promoEst.src:'')+')</b>' : 'till '+dd(P.lastPromo);
     const cut = P.lastSales && P.lastDay && P.lastDay < P.lastSales ? ' → <b>cut to '+dd(P.lastDay)+'</b> so sales and promos match' : '';
     return '<li><b>'+pLabel(p)+'</b>: sales till '+dd(P.lastSales)+' · promos '+promo+cut+'</li>'; }).join('');
   const dates = ps.map(p=>M.portals[p].lastDay).filter(Boolean);
-  const allWarn = ps.length>1 ? '<div class="rc-banner warn" style="margin:8px 0 0">⚠ <b>All portals is indicative only.</b> It uses the earliest date common to all three ('+dd(last)+')'+(new Set(dates).size>1?', so later days already uploaded for some portals are left out':'')+(ps.some(p=>M.portals[p].promoMissing)?', and a portal with no promo file shows promos as ₹0, so CM2 here is overstated':'')+'. Use the individual portal tabs for decisions.</div>' : '';
+  const allWarn = ps.length>1 ? '<div class="rc-banner warn" style="margin:8px 0 0">⚠ <b>All portals is indicative only.</b> It uses the earliest date common to all three ('+dd(last)+')'+(new Set(dates).size>1?', so later days already uploaded for some portals are left out':'')+(ps.some(p=>M.portals[p].promoMissing)?', and promos for '+ps.filter(p=>M.portals[p].promoMissing).map(pLabel).join(', ')+' are estimated because the file is not uploaded':'')+'. Use the individual portal tabs for decisions.</div>' : '';
   const head = !M.proj.label
     ? '⚠ <b>Nothing to compare against yet.</b> No Base, Best or Worst Case projection is saved for '+rcLabel(M.ym)+'.'+(M.proj.ignored && M.proj.ignored.length ? ' Found a projection saved as <b>"'+M.proj.ignored.map(rcEsc).join('", "')+'"</b>; open Projections and save it again with Scenario = Base Case.' : ' Save one in Projections (Scenario: Base, Best or Worst Case).')
     : '📊 Comparing with <b>'+M.proj.label+'</b> projection for <b>'+rcLabel(M.ym)+'</b>';
@@ -3802,7 +3812,9 @@ function rcScorecard(M, ps){
     ['CM2 % of Net Sales', pctN(A.cm2,A.ns), pctN(T.cm2,T.ns), pctN(F.cm2,F.ns), false, 'pct'],
   ];
   const fv = (v,t) => t==='pct' ? fmtPct(v) : '₹'+fmt(v);
+  const est = ps.filter(p => M.portals[p].promoMissing);
   const rows = lines.map(([l,a,t,f,cost,ty]) => {
+    if (est.length && /^Promos/.test(l)) l += ' <span class="rc-tag" style="background:#FFF4D6;color:#9A6B00">Estimated · '+est.map(pLabel).join(', ')+'</span>';
     let gap = '—', st = '<span style="color:var(--tx3)">—</span>';
     if (T.has){
       const d = a - t, good = cost ? d<=0 : d>=0;
