@@ -3634,13 +3634,26 @@ function rcModel(ym, label){
     const totNs = Object.values(prod).reduce((a,pr)=>a+Object.values(pr.days).reduce((b,x)=>b+(x.ns||0),0),0);
     if (av && totNs>0) Object.values(prod).forEach(pr => Object.values(pr.days).forEach(x => { x.adsvis = av * (x.ns||0)/totNs; }));
     Object.values(prod).forEach(pr => Object.values(pr.days).forEach(x => { x.cm2 = x.cm1 - x.promos - x.adsvis; }));
-    M.portals[p] = { cfg, comm, tax, rates:{ de:rDE, lab:rLab, log:rLog }, prod, covered, lastDay, av, avAt: adsvis[p] ? adsvis[p].at : '', snap: sn || null,
+    // Analysis date: sales and promos must cover the same days. Cut at whichever file ends first.
+    const lastSales = lastDay;
+    let lastPromo = lastSales, promoMissing = false;
+    if (p==='instamart' || p==='zepto'){
+      const pc = p==='instamart' ? promoD : promoR;
+      const ds = (pc ? pc.rows : []).map(r => p==='zepto' ? r[1] : r[0]).filter(d => d && d.slice(0,7)===ym).sort();
+      if (ds.length) lastPromo = ds[ds.length-1]; else { lastPromo = null; promoMissing = !!lastSales; }
+    }
+    const cutoff = !lastSales ? null : (lastPromo && lastPromo < lastSales ? lastPromo : lastSales);
+    if (cutoff) Object.values(prod).forEach(pr => Object.keys(pr.days).forEach(d => { if (d > cutoff) delete pr.days[d]; }));
+    [...covered].forEach(d => { if (cutoff && d > cutoff) covered.delete(d); });
+    if (promoMissing) M.warn.push(pLabel(p)+' promos not uploaded for '+rcLabel(ym)+': promos counted as ₹0, so CM2 is overstated');
+    M.portals[p] = { cfg, comm, tax, rates:{ de:rDE, lab:rLab, log:rLog }, prod, covered, lastDay: cutoff, lastSales, lastPromo, promoMissing, av, avAt: adsvis[p] ? adsvis[p].at : '', snap: sn || null,
       noCost, noMaster, files:{ sales: sales?sales.files:[], promos: (promoD||promoR)?(promoD||promoR).files:[] } };
     if (Object.keys(noMaster).length) M.warn.push(pLabel(p)+': '+Object.keys(noMaster).length+' product code(s) not identified');
     if (Object.keys(noCost).length) M.warn.push(pLabel(p)+': no cost for '+Object.values(noCost).join(', '));
   });
   return M;
 }
+function rcLast(M, ps){ const l = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort(); return l.length ? l[0] : null; }
 const RC_K = ['qty','gmv','ns','cogs','de','lab','log','cm1','promos','adsvis','cm2'];
 const rcBlank = () => { const a = {}; RC_K.forEach(k => a[k]=0); return a; };
 function rcSum(M, ps, from, to, prodKey){
@@ -3670,8 +3683,9 @@ function viewRunning(){
   const ym = S.rcMonth && opts.includes(S.rcMonth) ? S.rcMonth : (have.length ? have[have.length-1] : cur);
   S.rcMonth = ym;
   const M = rcModel(ym, S.rcLabel);
-  const ps = S.rcPortal && S.rcPortal!=='all' ? [S.rcPortal] : RC_P;
-  const pSeg = '<div class="rc-seg">'+[['all','All'],...RC_P.map(p=>[p,pLabel(p)])].map(([v,l])=>'<button class="'+((S.rcPortal||'all')===v?'on':'')+'" onclick="S.rcPortal=\''+v+'\';render()">'+l+'</button>').join('')+'</div>';
+  if (!S.rcPortal) S.rcPortal = 'blinkit';
+  const ps = S.rcPortal!=='all' ? [S.rcPortal] : RC_P;
+  const pSeg = '<div class="rc-seg">'+[...RC_P.map(p=>[p,pLabel(p)]),['all','All ⚠']].map(([v,l])=>'<button class="'+(S.rcPortal===v?'on':'')+'"'+(v==='all'?' title="Combined view: can be understated when a portal\'s files are late"':'')+' onclick="S.rcPortal=\''+v+'\';render()">'+l+'</button>').join('')+'</div>';
   const mSel = '<select class="msel" onchange="S.rcMonth=this.value;render()">'+opts.map(m=>'<option value="'+m+'"'+(m===ym?' selected':'')+'>'+rcLabel(m)+(have.includes(m)?'':' (No Uploads)')+'</option>').join('')+'</select>';
   const lSel = '<div class="rc-seg" title="Projection to compare against">'+RC_SCEN.map(sc => { const ok = M.proj.labels.includes(sc); return '<button class="'+(sc===M.proj.label?'on':'')+'"'+(ok?' onclick="S.rcLabel=\''+sc+'\';render()"':' disabled style="opacity:.45;cursor:not-allowed" title="'+sc+' not saved for this month"')+'>'+sc.replace(' Case','')+'</button>'; }).join('')+'</div>';
   const upBtn = isAdmin ? '<button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="S.rcUpOpen=!S.rcUpOpen;render()">⬆ Upload weekly files</button>' : '';
@@ -3680,7 +3694,8 @@ function viewRunning(){
   h += rcCompareBanner(M, ps) + rcStatusCard(M);
   const anyData = RC_P.some(p => M.portals[p].covered.size);
   if (!anyData) return h + '<div class="card empty"><div class="eicon">🏃</div><p>No weekly files uploaded for '+rcLabel(ym)+' yet.'+(isAdmin?'<br>Click <b>⬆ Upload weekly files</b> to start.':'')+'</p></div>';
-  if (M.warn.length) h += '<div class="ue-map-bar warn" style="margin:0 0 14px">'+M.warn.map(rcEsc).join(' · ')+'</div>';
+  const wl = M.warn.filter(w => ps.some(p => w.indexOf(pLabel(p))===0));
+  if (wl.length) h += '<div class="ue-map-bar warn" style="margin:0 0 14px">'+wl.map(rcEsc).join(' · ')+'</div>';
   h += rcScorecard(M, ps) + rcRoom(M, ps) + rcBrief(M, ps) + rcWeekTable(M, ps) + rcProdTable(M, ps) + rcRecon(M);
   return h;
 }
@@ -3693,13 +3708,14 @@ function rcCss(){
    +'.rc-brief li{margin:6px 0 6px 18px;font-size:13px;line-height:1.5}.rc-chk td{text-align:center}.rc-chk td:first-child{text-align:left}.rc-ok{color:var(--pos);font-weight:700}.rc-no{color:#C0C8C8}'
    +'.rc-file{font-size:12px}.rc-file td{padding:6px 8px}.rc-in{border:1.5px solid var(--border);border-radius:6px;padding:5px 8px;font-family:Poppins,sans-serif;font-size:12px;width:120px}.rc-in.wide{width:260px}'
    +'.rc-banner{background:#EAF4F2;border:1.5px solid #9FD3C6;color:var(--green);border-radius:10px;padding:12px 16px;margin:0 0 16px;font-size:13.5px;font-weight:600}.rc-banner.warn{background:#FFF7E6;border-color:#F5C979;color:#8A5A00}'
+   +'.rc-asof{font-size:15px;margin-top:6px;color:var(--tx)}.rc-dates{margin:6px 0 0 18px;font-size:12px;font-weight:500;color:var(--tx2)}.rc-dates li{margin:2px 0}'
    +'.rc-sm{font-size:11px;color:var(--tx3);font-weight:500}.rc-t{color:#5B7A7A;background:#F7FAFA}.rc-gap{font-weight:700}.rc-cmp th{white-space:nowrap}.rc-grp th{background:#E9F1F0!important;color:var(--green)!important;border-bottom:1px solid var(--border)}'
    +'.rc-tag{display:inline-block;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:700}.rc-tag.ok{background:#E6F7F1;color:var(--pos)}.rc-tag.bad{background:#FEE9EB;color:var(--neg)}'
    +'.rc-drop{border:2px dashed var(--border);border-radius:10px;padding:18px;text-align:center;color:var(--tx3);font-size:13px;margin:0 18px 14px}</style>';
 }
 const rcVar = (act, tgt, cost) => { if (!tgt) return ''; const d = (act-tgt)/Math.abs(tgt)*100; const good = cost ? d<=0 : d>=0; return '<span class="'+(good?'rc-up':'rc-dn')+'">'+(d>=0?'▲ ':'▼ ')+Math.abs(d).toFixed(1)+'%</span>'; };
 function rcKpis(M, ps){
-  const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop(); if (!last) return '';
+  const last = rcLast(M, ps); if (!last) return '';
   const from = M.ym+'-01', n = +last.slice(8,10);
   const A = rcSum(M, ps, from, last), T = rcProjFor(M, ps, n), F = rcProjFor(M, ps, M.D);
   const est = k => A[k]/n*M.D;
@@ -3714,7 +3730,7 @@ function rcKpis(M, ps){
 }
 // How much promo and ads money is left
 function rcRoom(M, ps){
-  const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop(); if (!last) return '';
+  const last = rcLast(M, ps); if (!last) return '';
   const n = +last.slice(8,10), left = M.D-n, A = rcSum(M, ps, M.ym+'-01', last), F = rcProjFor(M, ps, M.D);
   if (!F.has) return '';
   const estCM1 = A.cm1/n*M.D;
@@ -3729,7 +3745,7 @@ function rcRoom(M, ps){
     + '</div></div>';
 }
 function rcBrief(M, ps){
-  const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop(); if (!last) return '';
+  const last = rcLast(M, ps); if (!last) return '';
   const n = +last.slice(8,10), pts = [];
   ps.forEach(p => {
     const A = rcSum(M,[p],M.ym+'-01',last), T = rcProjFor(M,[p],n); if (!A.gmv) return;
@@ -3749,21 +3765,30 @@ function rcBrief(M, ps){
   if (top) pts.push('Top seller: '+top[0]+' with '+fmtL(top[1].gmv)+' GMV ('+fmtPct(list.reduce((s,[,a])=>s+a.gmv,0)>0?top[1].gmv/list.reduce((s,[,a])=>s+a.gmv,0)*100:0)+' of total).');
   return '<div class="card mb20"><div class="thead-title" style="margin-bottom:6px">🧭 This week\'s brief</div><ul class="rc-brief">'+pts.slice(0,5).map(x=>'<li>'+x+'</li>').join('')+'</ul></div>';
 }
-// Which projection, and how targets are worked out
+// Which projection, analysis date, and how targets are worked out
 function rcCompareBanner(M, ps){
-  const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop();
+  const last = rcLast(M, ps), dd = d => d ? +d.slice(8,10)+' '+RC_MN[+d.slice(5,7)-1].slice(0,3) : '—';
   const n = last ? +last.slice(8,10) : 0;
-  if (!M.proj.label){
-    const ig = M.proj.ignored && M.proj.ignored.length ? ' Found a projection saved as <b>"'+M.proj.ignored.map(rcEsc).join('", "')+'"</b>, which is not Base, Best or Worst Case. Open Projections and save it again with Scenario = Base Case.' : ' Save one in Projections (Scenario: Base, Best or Worst Case) and the comparison appears here.';
-    return '<div class="rc-banner warn">⚠ <b>Nothing to compare against yet.</b> No Base, Best or Worst Case projection is saved for '+rcLabel(M.ym)+'.'+ig+' Until then only actuals are shown.</div>';
-  }
-  const miss = ps.filter(p => !M.proj.snaps[p]).map(pLabel);
-  return '<div class="rc-banner">📊 Comparing with <b>'+M.proj.label+'</b> projection for <b>'+rcLabel(M.ym)+'</b>'+(n?' · actuals uploaded for 1–'+n+' ('+n+' of '+M.D+' days)':'')
-    +'<div style="font-size:11.5px;font-weight:500;margin-top:3px">Target for any period = monthly projection × days in that period ÷ '+M.D+'.'+(miss.length?' <b style="color:var(--neg)">'+miss.join(', ')+' not in this projection, so no target for '+(miss.length>1?'them':'it')+'.</b>':'')+' Switch Base / Best / Worst at the top.</div></div>';
+  // per portal: sales till, promos till, analysed till
+  const lines = ps.filter(p => M.portals[p].lastSales).map(p => { const P = M.portals[p];
+    const promo = p==='blinkit' ? 'in sales file' : P.promoMissing ? '<b style="color:var(--neg)">not uploaded</b>' : 'till '+dd(P.lastPromo);
+    const cut = P.lastSales && P.lastDay && P.lastDay < P.lastSales ? ' → <b>cut to '+dd(P.lastDay)+'</b> so sales and promos match' : '';
+    return '<li><b>'+pLabel(p)+'</b>: sales till '+dd(P.lastSales)+' · promos '+promo+cut+'</li>'; }).join('');
+  const dates = ps.map(p=>M.portals[p].lastDay).filter(Boolean);
+  const allWarn = ps.length>1 ? '<div class="rc-banner warn" style="margin:8px 0 0">⚠ <b>All portals is indicative only.</b> It uses the earliest date common to all three ('+dd(last)+')'+(new Set(dates).size>1?', so later days already uploaded for some portals are left out':'')+(ps.some(p=>M.portals[p].promoMissing)?', and a portal with no promo file shows promos as ₹0, so CM2 here is overstated':'')+'. Use the individual portal tabs for decisions.</div>' : '';
+  const head = !M.proj.label
+    ? '⚠ <b>Nothing to compare against yet.</b> No Base, Best or Worst Case projection is saved for '+rcLabel(M.ym)+'.'+(M.proj.ignored && M.proj.ignored.length ? ' Found a projection saved as <b>"'+M.proj.ignored.map(rcEsc).join('", "')+'"</b>; open Projections and save it again with Scenario = Base Case.' : ' Save one in Projections (Scenario: Base, Best or Worst Case).')
+    : '📊 Comparing with <b>'+M.proj.label+'</b> projection for <b>'+rcLabel(M.ym)+'</b>';
+  const miss = M.proj.label ? ps.filter(p => !M.proj.snaps[p]).map(pLabel) : [];
+  return '<div class="rc-banner'+(M.proj.label?'':' warn')+'">'+head
+    + (n ? '<div class="rc-asof">Variance analysed up to <b>'+dd(last)+' '+M.ym.slice(0,4)+'</b> ('+n+' of '+M.D+' days)</div>' : '')
+    + (lines ? '<ul class="rc-dates">'+lines+'</ul>' : '')
+    + (M.proj.label ? '<div style="font-size:11.5px;font-weight:500;margin-top:3px">Target for any period = monthly projection × days in that period ÷ '+M.D+'.'+(miss.length?' <b style="color:var(--neg)">'+miss.join(', ')+' not in this projection, so no target.</b>':'')+'</div>' : '')
+    + '</div>' + allWarn;
 }
 // Actual vs target, month to date, one line per measure
 function rcScorecard(M, ps){
-  const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop(); if (!last) return '';
+  const last = rcLast(M, ps); if (!last) return '';
   const n = +last.slice(8,10), A = rcSum(M, ps, M.ym+'-01', last), T = rcProjFor(M, ps, n), F = rcProjFor(M, ps, M.D);
   const pctN = (a,b) => b ? a/b*100 : 0;
   const lines = [
@@ -3797,12 +3822,14 @@ const rcGapCell = (a, t, cost, has) => {
 };
 function rcWeekTable(M, ps){
   const has = M.proj.label && ps.some(p => M.proj.snaps[p]);
+  const lastA = rcLast(M, ps);
   const rows = M.weeks.map(w => {
-    const covered = ps.some(p => [...M.portals[p].covered].some(d => d>=w.from && d<=w.to));
-    const A = rcSum(M, ps, w.from, w.to), T = rcProjFor(M, ps, w.days);
+    const to = lastA && lastA < w.to ? lastA : w.to, dn = lastA && lastA >= w.from ? +to.slice(8) - +w.from.slice(8) + 1 : 0;
+    const covered = dn > 0 && ps.some(p => [...M.portals[p].covered].some(d => d>=w.from && d<=to));
+    const A = rcSum(M, ps, w.from, to), T = rcProjFor(M, ps, covered ? dn : w.days);
     const v = x => covered ? '₹'+fmt(x) : '—', t = x => has ? '₹'+fmt(x) : '—';
     const pc = (a,b) => b>0 ? fmtPct(a/b*100) : '—';
-    return '<tr'+(covered?'':' style="color:var(--tx3)"')+'><td><b>W'+w.n+'</b> · '+(+w.from.slice(8))+'–'+(+w.to.slice(8))+' <span class="rc-sm">('+w.days+'d)</span></td>'
+    return '<tr'+(covered?'':' style="color:var(--tx3)"')+'><td><b>W'+w.n+'</b> · '+(+w.from.slice(8))+'–'+(+w.to.slice(8))+' <span class="rc-sm">('+w.days+'d)</span>'+(covered && dn<w.days?'<div class="rc-sm" style="color:#9A6B00">analysed '+(+w.from.slice(8))+'–'+(+to.slice(8))+' only ('+dn+'d)</div>':'')+'</td>'
       + '<td class="r"><b>'+v(A.gmv)+'</b></td><td class="r rc-t">'+t(T.gmv)+'</td>'+(covered?rcGapCell(A.gmv,T.gmv,false,has):'<td class="r rc-gap">—</td>')
       + '<td class="r"><b>'+v(A.promos)+'</b></td><td class="r rc-t">'+t(T.promos)+'</td>'+(covered?rcGapCell(A.promos,T.promos,true,has):'<td class="r rc-gap">—</td>')
       + '<td class="r">'+v(A.adsvis)+'</td><td class="r rc-t">'+t(T.adsvis)+'</td>'
@@ -3815,7 +3842,7 @@ function rcWeekTable(M, ps){
     + '<tr><th>Week</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Gap</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Gap</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Actual</th><th class="r">Target</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
 }
 function rcProdTable(M, ps){
-  const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop(); if (!last) return '';
+  const last = rcLast(M, ps); if (!last) return '';
   const n = +last.slice(8,10), f = n/M.D, has = !!(M.proj.label && ps.some(p => M.proj.snaps[p]));
   const prods = {};
   const get = l => prods[l] = prods[l] || { a:rcBlank(), t:{ gmv:0, cm2:0, promos:0, ns:0, qty:0 }, nlc:false };
