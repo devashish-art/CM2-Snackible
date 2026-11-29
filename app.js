@@ -3579,7 +3579,8 @@ function rcProjection(ym, label){
   Object.keys(byLabel).forEach(l => { const sc = rcScenOf(l); if (sc && !scen[sc]) scen[sc] = byLabel[l]; });
   const labels = RC_SCEN.filter(sc => scen[sc]);
   const lb = labels.includes(label) ? label : (labels.includes('Base Case') ? 'Base Case' : labels[0] || null);
-  return { labels, label:lb, snaps: lb ? scen[lb] : {} };
+  const ignored = Object.keys(byLabel).filter(l => !rcScenOf(l));
+  return { labels, label:lb, snaps: lb ? scen[lb] : {}, ignored };
 }
 function rcModel(ym, label){
   const D = rcDays(ym), weeks = rcWeeks(ym), proj = rcProjection(ym, label), cost = rcCostIndex(ym), nlc = rcNlcState(ym);
@@ -3676,12 +3677,11 @@ function viewRunning(){
   const upBtn = isAdmin ? '<button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="S.rcUpOpen=!S.rcUpOpen;render()">⬆ Upload weekly files</button>' : '';
   let h = rcCss()+'<div class="ph"><div><div class="ph-title">Running CM2 <span class="rc-draft">DRAFT</span></div><div class="ph-sub">'+rcLabel(ym)+' · Weekly Portal Files vs Projection'+(M.proj.label?' · Compared with '+M.proj.label+' projection':' · No Base, Best or Worst Case projection saved yet')+'</div></div><div class="ph-right" style="gap:8px;flex-wrap:wrap">'+pSeg+mSel+lSel+upBtn+'</div></div>';
   if (isAdmin && (S.rcUpOpen || RC_UP)) h += rcUploadCard(ym);
-  h += rcStatusCard(M);
+  h += rcCompareBanner(M, ps) + rcStatusCard(M);
   const anyData = RC_P.some(p => M.portals[p].covered.size);
   if (!anyData) return h + '<div class="card empty"><div class="eicon">🏃</div><p>No weekly files uploaded for '+rcLabel(ym)+' yet.'+(isAdmin?'<br>Click <b>⬆ Upload weekly files</b> to start.':'')+'</p></div>';
   if (M.warn.length) h += '<div class="ue-map-bar warn" style="margin:0 0 14px">'+M.warn.map(rcEsc).join(' · ')+'</div>';
-  if (!M.proj.label) h += '<div class="ue-map-bar" style="margin:0 0 14px">No Base, Best or Worst Case projection saved for '+rcLabel(ym)+' yet. Actuals are shown; targets, gaps and spend room appear once the projection is saved.</div>';
-  h += rcKpis(M, ps) + rcRoom(M, ps) + rcBrief(M, ps) + rcWeekTable(M, ps) + rcProdTable(M, ps) + rcRecon(M);
+  h += rcScorecard(M, ps) + rcRoom(M, ps) + rcBrief(M, ps) + rcWeekTable(M, ps) + rcProdTable(M, ps) + rcRecon(M);
   return h;
 }
 function rcCss(){
@@ -3692,6 +3692,9 @@ function rcCss(){
    +'.rc-up{color:var(--pos);font-weight:700}.rc-dn{color:var(--neg);font-weight:700}.rc-room .val{font-size:24px}.rc-room.bad{border-color:#F3B4B9;background:#FFF6F7}.rc-room.ok{border-color:#B9E3D6;background:#F4FBF8}'
    +'.rc-brief li{margin:6px 0 6px 18px;font-size:13px;line-height:1.5}.rc-chk td{text-align:center}.rc-chk td:first-child{text-align:left}.rc-ok{color:var(--pos);font-weight:700}.rc-no{color:#C0C8C8}'
    +'.rc-file{font-size:12px}.rc-file td{padding:6px 8px}.rc-in{border:1.5px solid var(--border);border-radius:6px;padding:5px 8px;font-family:Poppins,sans-serif;font-size:12px;width:120px}.rc-in.wide{width:260px}'
+   +'.rc-banner{background:#EAF4F2;border:1.5px solid #9FD3C6;color:var(--green);border-radius:10px;padding:12px 16px;margin:0 0 16px;font-size:13.5px;font-weight:600}.rc-banner.warn{background:#FFF7E6;border-color:#F5C979;color:#8A5A00}'
+   +'.rc-sm{font-size:11px;color:var(--tx3);font-weight:500}.rc-t{color:#5B7A7A;background:#F7FAFA}.rc-gap{font-weight:700}.rc-cmp th{white-space:nowrap}.rc-grp th{background:#E9F1F0!important;color:var(--green)!important;border-bottom:1px solid var(--border)}'
+   +'.rc-tag{display:inline-block;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:700}.rc-tag.ok{background:#E6F7F1;color:var(--pos)}.rc-tag.bad{background:#FEE9EB;color:var(--neg)}'
    +'.rc-drop{border:2px dashed var(--border);border-radius:10px;padding:18px;text-align:center;color:var(--tx3);font-size:13px;margin:0 18px 14px}</style>';
 }
 const rcVar = (act, tgt, cost) => { if (!tgt) return ''; const d = (act-tgt)/Math.abs(tgt)*100; const good = cost ? d<=0 : d>=0; return '<span class="'+(good?'rc-up':'rc-dn')+'">'+(d>=0?'▲ ':'▼ ')+Math.abs(d).toFixed(1)+'%</span>'; };
@@ -3746,42 +3749,100 @@ function rcBrief(M, ps){
   if (top) pts.push('Top seller: '+top[0]+' with '+fmtL(top[1].gmv)+' GMV ('+fmtPct(list.reduce((s,[,a])=>s+a.gmv,0)>0?top[1].gmv/list.reduce((s,[,a])=>s+a.gmv,0)*100:0)+' of total).');
   return '<div class="card mb20"><div class="thead-title" style="margin-bottom:6px">🧭 This week\'s brief</div><ul class="rc-brief">'+pts.slice(0,5).map(x=>'<li>'+x+'</li>').join('')+'</ul></div>';
 }
+// Which projection, and how targets are worked out
+function rcCompareBanner(M, ps){
+  const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop();
+  const n = last ? +last.slice(8,10) : 0;
+  if (!M.proj.label){
+    const ig = M.proj.ignored && M.proj.ignored.length ? ' Found a projection saved as <b>"'+M.proj.ignored.map(rcEsc).join('", "')+'"</b>, which is not Base, Best or Worst Case. Open Projections and save it again with Scenario = Base Case.' : ' Save one in Projections (Scenario: Base, Best or Worst Case) and the comparison appears here.';
+    return '<div class="rc-banner warn">⚠ <b>Nothing to compare against yet.</b> No Base, Best or Worst Case projection is saved for '+rcLabel(M.ym)+'.'+ig+' Until then only actuals are shown.</div>';
+  }
+  const miss = ps.filter(p => !M.proj.snaps[p]).map(pLabel);
+  return '<div class="rc-banner">📊 Comparing with <b>'+M.proj.label+'</b> projection for <b>'+rcLabel(M.ym)+'</b>'+(n?' · actuals uploaded for 1–'+n+' ('+n+' of '+M.D+' days)':'')
+    +'<div style="font-size:11.5px;font-weight:500;margin-top:3px">Target for any period = monthly projection × days in that period ÷ '+M.D+'.'+(miss.length?' <b style="color:var(--neg)">'+miss.join(', ')+' not in this projection, so no target for '+(miss.length>1?'them':'it')+'.</b>':'')+' Switch Base / Best / Worst at the top.</div></div>';
+}
+// Actual vs target, month to date, one line per measure
+function rcScorecard(M, ps){
+  const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop(); if (!last) return '';
+  const n = +last.slice(8,10), A = rcSum(M, ps, M.ym+'-01', last), T = rcProjFor(M, ps, n), F = rcProjFor(M, ps, M.D);
+  const pctN = (a,b) => b ? a/b*100 : 0;
+  const lines = [
+    ['GMV', A.gmv, T.gmv, F.gmv, false, 'amt'],
+    ['Net Sales', A.ns, T.ns, F.ns, false, 'amt'],
+    ['Promos', A.promos, T.promos, F.promos, true, 'amt'],
+    ['Promos % of GMV', pctN(A.promos,A.gmv), pctN(T.promos,T.gmv), pctN(F.promos,F.gmv), true, 'pct'],
+    ['Ads + Visibility', A.adsvis, T.adsvis, F.adsvis, true, 'amt'],
+    ['CM1', A.cm1, T.cm1, F.cm1, false, 'amt'],
+    ['CM2', A.cm2, T.cm2, F.cm2, false, 'amt'],
+    ['CM2 % of Net Sales', pctN(A.cm2,A.ns), pctN(T.cm2,T.ns), pctN(F.cm2,F.ns), false, 'pct'],
+  ];
+  const fv = (v,t) => t==='pct' ? fmtPct(v) : '₹'+fmt(v);
+  const rows = lines.map(([l,a,t,f,cost,ty]) => {
+    let gap = '—', st = '<span style="color:var(--tx3)">—</span>';
+    if (T.has){
+      const d = a - t, good = cost ? d<=0 : d>=0;
+      gap = '<span class="'+(good?'rc-up':'rc-dn')+'">'+(d>=0?'+':'−')+(ty==='pct'?Math.abs(d).toFixed(2)+' pp':'₹'+fmt(Math.abs(d)))+'</span>'+(ty==='amt'&&t?' <span class="rc-sm">('+(d>=0?'+':'−')+Math.abs(d/Math.abs(t)*100).toFixed(1)+'%)</span>':'');
+      st = good ? '<span class="rc-tag ok">'+(cost?'Within plan':'On / above plan')+'</span>' : '<span class="rc-tag bad">'+(cost?'Over plan':'Below plan')+'</span>';
+    }
+    return '<tr><td><b>'+l+'</b></td><td class="r">'+(T.has?fv(f,ty):'—')+'</td><td class="r">'+(T.has?fv(t,ty):'—')+'</td><td class="r"><b>'+fv(a,ty)+'</b></td><td class="r">'+gap+'</td><td class="c">'+st+'</td></tr>';
+  }).join('');
+  return '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Scorecard · '+(ps.length===1?pLabel(ps[0]):'All portals')+' · 1–'+n+' '+rcLabel(M.ym)+'</div><div class="rc-sm">'+(T.has?'vs '+M.proj.label+' projection':'no projection to compare')+'</div></div>'
+    + '<div class="twrap"><table class="dash-tbl rc-cmp"><thead><tr><th>Measure</th><th class="r">Projected · full month</th><th class="r">Target · 1–'+n+'</th><th class="r">Actual · 1–'+n+'</th><th class="r">Gap (Actual − Target)</th><th class="c">Status</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+    + '<div class="rc-sm" style="padding:8px 18px">Full month at the current pace: GMV ₹'+fmt(A.gmv/n*M.D)+' · CM2 ₹'+fmt(A.cm2/n*M.D)+(F.has?' (projected ₹'+fmt(F.cm2)+')':'')+(F.has&&n<M.D?' · GMV needed per day for the rest of the month: ₹'+fmt(Math.max(0,(F.gmv-A.gmv)/(M.D-n))):'')+'</div></div>';
+}
+const rcGapCell = (a, t, cost, has) => {
+  if (!has || !t) return '<td class="r rc-gap">—</td>';
+  const d = (a-t)/Math.abs(t)*100, good = cost ? d<=0 : d>=0;
+  return '<td class="r rc-gap"><span class="'+(good?'rc-up':'rc-dn')+'">'+(d>=0?'+':'−')+Math.abs(d).toFixed(1)+'%</span></td>';
+};
 function rcWeekTable(M, ps){
+  const has = M.proj.label && ps.some(p => M.proj.snaps[p]);
   const rows = M.weeks.map(w => {
     const covered = ps.some(p => [...M.portals[p].covered].some(d => d>=w.from && d<=w.to));
     const A = rcSum(M, ps, w.from, w.to), T = rcProjFor(M, ps, w.days);
-    const cell = (a,t,c) => '<td class="r">'+(covered?fmtL(a):'—')+(T.has?'<div style="font-size:11px;color:var(--tx3)">'+fmtL(t)+' '+(covered?rcVar(a,t,c):'')+'</div>':'')+'</td>';
-    return '<tr><td><b>W'+w.n+'</b> · '+(+w.from.slice(8))+'–'+(+w.to.slice(8))+' <span style="color:var(--tx3);font-size:11px">('+w.days+'d)</span></td>'
-      + cell(A.gmv,T.gmv) + cell(A.ns,T.ns) + cell(A.promos,T.promos,true)
-      + '<td class="r">'+(covered && A.gmv>0?fmtPct(A.promos/A.gmv*100):'—')+'</td>'
-      + cell(A.adsvis,T.adsvis,true) + cell(A.cm2,T.cm2)
-      + '<td class="r">'+(covered && A.ns>0?'<span class="pill '+(A.cm2>=0?'pos':'neg')+'">'+fmtPct(A.cm2/A.ns*100)+'</span>':'—')+'</td></tr>';
+    const v = x => covered ? '₹'+fmt(x) : '—', t = x => has ? '₹'+fmt(x) : '—';
+    const pc = (a,b) => b>0 ? fmtPct(a/b*100) : '—';
+    return '<tr'+(covered?'':' style="color:var(--tx3)"')+'><td><b>W'+w.n+'</b> · '+(+w.from.slice(8))+'–'+(+w.to.slice(8))+' <span class="rc-sm">('+w.days+'d)</span></td>'
+      + '<td class="r"><b>'+v(A.gmv)+'</b></td><td class="r rc-t">'+t(T.gmv)+'</td>'+(covered?rcGapCell(A.gmv,T.gmv,false,has):'<td class="r rc-gap">—</td>')
+      + '<td class="r"><b>'+v(A.promos)+'</b></td><td class="r rc-t">'+t(T.promos)+'</td>'+(covered?rcGapCell(A.promos,T.promos,true,has):'<td class="r rc-gap">—</td>')
+      + '<td class="r">'+v(A.adsvis)+'</td><td class="r rc-t">'+t(T.adsvis)+'</td>'
+      + '<td class="r"><b>'+v(A.cm2)+'</b></td><td class="r rc-t">'+t(T.cm2)+'</td>'
+      + '<td class="r">'+(covered&&A.ns>0?'<span class="pill '+(A.cm2>=0?'pos':'neg')+'">'+fmtPct(A.cm2/A.ns*100)+'</span>':'—')+'</td><td class="r rc-t">'+(has?pc(T.cm2,T.ns):'—')+'</td></tr>';
   }).join('');
-  return '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Week by week · actual vs projection</div><div style="font-size:11.5px;color:var(--tx3)">Weeks run Monday–Sunday, cut at month start and end · grey = target</div></div>'
-    + '<div class="twrap"><table class="dash-tbl"><thead><tr><th>Week</th><th class="r">GMV</th><th class="r">Net Sales</th><th class="r">Promos</th><th class="r">Promo % GMV</th><th class="r">Ads + Vis</th><th class="r">CM2</th><th class="r">CM2%</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+  return '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Week by week · Actual vs Target'+(has?' ('+M.proj.label+')':'')+'</div><div class="rc-sm">Weeks run Monday–Sunday, cut at month start and end</div></div>'
+    + '<div class="twrap"><table class="dash-tbl rc-cmp"><thead>'
+    + '<tr class="rc-grp"><th></th><th colspan="3" class="c">GMV</th><th colspan="3" class="c">Promos</th><th colspan="2" class="c">Ads + Vis</th><th colspan="2" class="c">CM2</th><th colspan="2" class="c">CM2 % of NS</th></tr>'
+    + '<tr><th>Week</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Gap</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Gap</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Actual</th><th class="r">Target</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
 }
 function rcProdTable(M, ps){
   const last = ps.map(p=>M.portals[p].lastDay).filter(Boolean).sort().pop(); if (!last) return '';
-  const n = +last.slice(8,10), f = n/M.D;
+  const n = +last.slice(8,10), f = n/M.D, has = !!(M.proj.label && ps.some(p => M.proj.snaps[p]));
   const prods = {};
+  const get = l => prods[l] = prods[l] || { a:rcBlank(), t:{ gmv:0, cm2:0, promos:0, ns:0, qty:0 }, nlc:false };
   ps.forEach(p => {
-    Object.values(M.portals[p].prod).forEach(pr => { const a = rcSum(M,[p],M.ym+'-01',last,pr.key); const o = prods[pr.label] = prods[pr.label]||{ a:rcBlank(), t:{gmv:0,cm2:0,promos:0}, nlc:false, ps:new Set() }; RC_K.forEach(k=>o.a[k]+=a[k]); o.nlc = o.nlc||pr.nlc; o.ps.add(p); });
+    Object.values(M.portals[p].prod).forEach(pr => { const a = rcSum(M,[p],M.ym+'-01',last,pr.key); const o = get(pr.label); RC_K.forEach(k=>o.a[k]+=a[k]); o.nlc = o.nlc||pr.nlc; });
     const sn = M.proj.snaps[p];
-    (sn && sn.skus || []).forEach(s => {
-      const m = (typeof ueMapLookup==='function' && UE_MAP && UE_MAP.exact) ? ueMapLookup(p, s.name) : null;
-      const lbl = m ? m.master+(m.pack?' · '+m.pack:'') : (s.name||'');
-      const o = prods[lbl] = prods[lbl]||{ a:rcBlank(), t:{gmv:0,cm2:0,promos:0}, nlc:false, ps:new Set() };
-      o.t.gmv += (+s.gmv||0)*f; o.t.cm2 += (+s.cm2||0)*f; o.t.promos += (+s.promos||0)*f;
+    (sn && sn.skus || []).forEach(sk => {
+      const m = (typeof ueMapLookup==='function' && UE_MAP && UE_MAP.exact) ? ueMapLookup(p, sk.name) : null;
+      const o = get(m ? m.master+(m.pack?' · '+m.pack:'') : (sk.name||''));
+      o.t.gmv += (+sk.gmv||0)*f; o.t.cm2 += (+sk.cm2||0)*f; o.t.promos += (+sk.promos||0)*f; o.t.ns += (+sk.netSales||0)*f; o.t.qty += (+sk.qty||0)*f;
     });
   });
+  const t = x => has ? '₹'+fmt(x) : '—';
   const rows = Object.entries(prods).sort((a,b)=>Math.max(b[1].a.gmv,b[1].t.gmv)-Math.max(a[1].a.gmv,a[1].t.gmv)).map(([l,o]) => {
     const a = o.a;
-    return '<tr><td title="'+rcEsc(l)+'">'+(o.nlc?(ps.length===1?'<span class="ntag">NLC</span> ':'<span class="ntag" title="NLC on Instamart">IM NLC</span> '):'')+rcEsc(l)+'</td><td class="r">'+fmt(a.qty)+'</td><td class="r">'+fmtL(a.gmv)+(o.t.gmv?'<div style="font-size:11px;color:var(--tx3)">'+fmtL(o.t.gmv)+' '+rcVar(a.gmv,o.t.gmv)+'</div>':'')+'</td>'
-      +'<td class="r">'+fmtL(a.ns)+'</td><td class="r">'+fmtL(a.promos)+'<div style="font-size:11px;color:var(--tx3)">'+(a.gmv>0?fmtPct(a.promos/a.gmv*100)+' of GMV':'')+'</div></td><td class="r">'+fmtL(a.adsvis)+'</td>'
-      +'<td class="r '+(a.cm2>=0?'pos':'neg')+'">'+fmtL(a.cm2)+(o.t.gmv?'<div style="font-size:11px;color:var(--tx3)">'+fmtL(o.t.cm2)+'</div>':'')+'</td><td class="r">'+(a.ns>0?'<span class="pill '+(a.cm2>=0?'pos':'neg')+'">'+fmtPct(a.cm2/a.ns*100)+'</span>':'—')+'</td></tr>';
+    return '<tr><td title="'+rcEsc(l)+'">'+(o.nlc?(ps.length===1?'<span class="ntag">NLC</span> ':'<span class="ntag" title="NLC on Instamart">IM NLC</span> '):'')+rcEsc(l)+'</td>'
+      + '<td class="r">'+fmt(a.qty)+'</td><td class="r rc-t">'+(has?fmt(o.t.qty):'—')+'</td>'
+      + '<td class="r"><b>₹'+fmt(a.gmv)+'</b></td><td class="r rc-t">'+t(o.t.gmv)+'</td>'+rcGapCell(a.gmv,o.t.gmv,false,has)
+      + '<td class="r">₹'+fmt(a.promos)+'<div class="rc-sm">'+(a.gmv>0?fmtPct(a.promos/a.gmv*100)+' of GMV':'')+'</div></td><td class="r rc-t">'+t(o.t.promos)+(has&&o.t.gmv>0?'<div class="rc-sm">'+fmtPct(o.t.promos/o.t.gmv*100)+' of GMV</div>':'')+'</td>'
+      + '<td class="r">₹'+fmt(a.adsvis)+'</td>'
+      + '<td class="r"><b class="'+(a.cm2>=0?'rc-up':'rc-dn')+'">₹'+fmt(a.cm2)+'</b></td><td class="r rc-t">'+t(o.t.cm2)+'</td>'
+      + '<td class="r">'+(a.ns>0?'<span class="pill '+(a.cm2>=0?'pos':'neg')+'">'+fmtPct(a.cm2/a.ns*100)+'</span>':'—')+'</td><td class="r rc-t">'+(has&&o.t.ns>0?fmtPct(o.t.cm2/o.t.ns*100):'—')+'</td></tr>';
   }).join('');
-  return '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Products · month to date (1–'+n+')</div><div style="font-size:11.5px;color:var(--tx3)">Same product across portals is combined by master SKU · grey = target to date</div></div>'
-    + '<div class="twrap"><table class="dash-tbl"><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">GMV</th><th class="r">Net Sales</th><th class="r">Promos</th><th class="r">Ads + Vis</th><th class="r">CM2</th><th class="r">CM2%</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+  return '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Products · 1–'+n+' · Actual vs Target'+(has?' ('+M.proj.label+')':'')+'</div><div class="rc-sm">Same product across portals combined by master SKU</div></div>'
+    + '<div class="twrap"><table class="dash-tbl rc-cmp"><thead>'
+    + '<tr class="rc-grp"><th></th><th colspan="2" class="c">Qty</th><th colspan="3" class="c">GMV</th><th colspan="2" class="c">Promos</th><th class="c">Ads + Vis</th><th colspan="2" class="c">CM2</th><th colspan="2" class="c">CM2 % of NS</th></tr>'
+    + '<tr><th>Product</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Gap</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Actual</th><th class="r">Actual</th><th class="r">Target</th><th class="r">Actual</th><th class="r">Target</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
 }
 // Upload status per week and portal
 function rcStatusCard(M){
