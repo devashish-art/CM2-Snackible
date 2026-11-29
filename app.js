@@ -2948,6 +2948,7 @@ function viewProjVsActual(){
   const bars = [];
   if (m.rates.length) bars.push('<div class="ue-map-bar warn" style="margin:0 0 10px">Commission mismatch: '+m.rates.join(' | ')+'. Fix the actuals rate in Enter Data for a like for like view.</div>');
   if (m.missing.length) bars.push('<div class="ue-map-bar warn" style="margin:0 0 10px">Excluded from totals: '+m.missing.join(' | ')+'</div>');
+  if (!pairs && mode==='single' && typeof paRunning==='function'){ const r = paRunning(months[0], label); if (r) return r; }
   if (!pairs) return hdr+bars.join('')+'<div class="card empty"><div class="eicon">🎯</div><p>No month here has both '+label+' and actuals.</p></div>';
 
   const T = m.tot;
@@ -2981,6 +2982,29 @@ function viewProjVsActual(){
     +'<tr class="gt"><td>Total</td>'+paCells(T.proj,T.act)+'</tr></tbody></table></div></div>';
 
   return hdr+bars.join('')+kpis+monthTbl+portalTbl;
+}
+
+// Month not closed yet: show the Running CM2 total of all portals, with a warning
+function paRunning(monthLabel, label){
+  const ym = rcYm(monthLabel); if (!ym || !rcMonthsWithData().includes(ym)) return null;
+  if (typeof ueLoadMap==='function' && !UE_MAP) ueLoadMap();
+  RC_CODE_IX = null;
+  const M = rcModel(ym, rcScenOf(label) || S.rcLabel);
+  if (!rcLast(M, RC_P)) return null;
+  const vers = paVersions(), allM = MONTHS.filter(m => vers[m]);
+  const mSel = '<select class="msel" onchange="S.paMonth=this.value;render()">'+allM.map(m => '<option value="'+m+'"'+(m===monthLabel?' selected':'')+'>'+m+'</option>').join('')+'</select>';
+  const lSel = '<div class="rc-seg">'+RC_SCEN.map(sc => { const ok = M.proj.labels.includes(sc); return '<button class="'+(sc===M.proj.label?'on':'')+'"'+(ok?' onclick="S.paLabel=\''+sc+'\';S.rcLabel=\''+sc+'\';render()"':' disabled style="opacity:.45;cursor:not-allowed"')+'>'+sc.replace(' Case','')+'</button>'; }).join('')+'</div>';
+  const btn = (on,l,c) => '<button onclick="'+c+'" style="padding:5px 14px;font-size:11px;font-weight:600;border:none;cursor:pointer;font-family:Poppins,sans-serif;background:'+(on?'var(--green)':'#fff')+';color:'+(on?'#fff':'var(--tx3)')+'">'+l+'</button>';
+  const toggle = '<div style="display:flex;border:1.5px solid var(--border);border-radius:6px;overflow:hidden">'+btn(true,'Single Month',"")+btn(false,'Month Range',"S.paMode='range';render()")+'</div>';
+  const last = rcLast(M, RC_P), dd = d => +d.slice(8,10)+' '+RC_MN[+d.slice(5,7)-1].slice(0,3);
+  const est = RC_P.filter(p => M.portals[p].promoMissing).map(pLabel);
+  const ws = M.warn.filter(Boolean);
+  return rcCss()+'<div class="ph"><div><div class="ph-title">Projected vs Actual <span class="rc-draft">RUNNING · DRAFT</span></div><div class="ph-sub">All Portals · '+monthLabel+' · month not closed, running total to '+dd(last)+'</div></div>'
+    + '<div class="ph-right" style="gap:8px;flex-wrap:wrap">'+toggle+mSel+lSel+'<button class="btn btn-outline btn-sm" onclick="S.rcMonth=\''+ym+'\';go(\'running\')">Portal wise → Running CM2</button></div></div>'
+    + '<div class="rc-banner warn" style="margin:0 0 12px;font-size:13px">⚠ <b>Draft, not final.</b> '+monthLabel+' is not closed, so this is the Running CM2 total of all three portals from the weekly files, compared with the '+(M.proj.label||'projection')+' target for the same days. '
+      + 'The final comparison replaces this automatically once '+monthLabel+' CM2 actuals are entered.</div>'
+    + (ws.length ? '<div class="ue-map-bar warn" style="margin:0 0 14px">'+ws.join(' · ')+'</div>' : '')
+    + rcCompareBanner(M, RC_P) + '<div style="height:12px"></div>' + rcScorecard(M, RC_P) + rcRoom(M, RC_P) + rcWeekTable(M, RC_P) + rcProdTable(M, RC_P);
 }
 
 function paExport(){
@@ -3696,9 +3720,10 @@ function viewRunning(){
   const ym = S.rcMonth && opts.includes(S.rcMonth) ? S.rcMonth : (have.length ? have[have.length-1] : cur);
   S.rcMonth = ym;
   const M = rcModel(ym, S.rcLabel);
-  if (!S.rcPortal) S.rcPortal = 'blinkit';
-  const ps = S.rcPortal!=='all' ? [S.rcPortal] : RC_P;
-  const pSeg = '<div class="rc-seg">'+[...RC_P.map(p=>[p,pLabel(p)]),['all','All ⚠']].map(([v,l])=>'<button class="'+(S.rcPortal===v?'on':'')+'"'+(v==='all'?' title="Combined view: can be understated when a portal\'s files are late"':'')+' onclick="S.rcPortal=\''+v+'\';render()">'+l+'</button>').join('')+'</div>';
+  if (!S.rcPortal || !RC_P.includes(S.rcPortal)) S.rcPortal = 'blinkit';
+  const ps = [S.rcPortal];
+  const pSeg = '<div class="rc-seg">'+RC_P.map(p=>'<button class="'+(S.rcPortal===p?'on':'')+'" onclick="S.rcPortal=\''+p+'\';render()">'+pLabel(p)+'</button>').join('')+'</div>'
+    + '<button class="btn btn-outline btn-sm" title="All portals combined is in Proj vs Actual" onclick="S.paMode=\'single\';S.paMonth=rcLabel(S.rcMonth);go(\'pa\')">All portals → Proj vs Actual</button>';
   const mSel = '<select class="msel" onchange="S.rcMonth=this.value;render()">'+opts.map(m=>'<option value="'+m+'"'+(m===ym?' selected':'')+'>'+rcLabel(m)+(have.includes(m)?'':' (No Uploads)')+'</option>').join('')+'</select>';
   const lSel = '<div class="rc-seg" title="Projection to compare against">'+RC_SCEN.map(sc => { const ok = M.proj.labels.includes(sc); return '<button class="'+(sc===M.proj.label?'on':'')+'"'+(ok?' onclick="S.rcLabel=\''+sc+'\';render()"':' disabled style="opacity:.45;cursor:not-allowed" title="'+sc+' not saved for this month"')+'>'+sc.replace(' Case','')+'</button>'; }).join('')+'</div>';
   const upBtn = (isAdmin ? '<button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="S.rcUpOpen=!S.rcUpOpen;render()">⬆ Upload weekly files</button>' : '')
