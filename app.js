@@ -3773,41 +3773,51 @@ function rcRoom(M, ps){
   const last = rcLast(M, ps); if (!last) return '';
   const n = +last.slice(8,10), left = M.D-n, A = rcSum(M, ps, M.ym+'-01', last), F = rcProjFor(M, ps, M.D);
   if (!F.has) return '';
-  const pace = v => v/n*M.D, mon = RC_MN[+M.ym.slice(5,7)-1];
+  const mon = RC_MN[+M.ym.slice(5,7)-1], day = +last.slice(8,10)+' '+mon.slice(0,3);
   const est = ps.filter(p => M.portals[p].promoMissing).map(pLabel);
-  // one row per measure: plan for the month, actual so far, where the month ends if this pace continues
-  const rows = [
-    ['Net Sales', 'sales after GST and commission', F.ns, A.ns, pace(A.ns), false],
-    ['CM1', 'margin before promos and ads', F.cm1, A.cm1, pace(A.cm1), false],
-    ['Promos', 'discounts funded by us', F.promos, A.promos, pace(A.promos), true],
-    ['Ads + Visibility', 'as typed at upload', F.adsvis, A.adsvis, pace(A.adsvis), true],
-  ];
-  const cm2End = pace(A.cm1) - pace(A.promos) - pace(A.adsvis), cm2Gap = cm2End - F.cm2;
-  rows.push(['CM2', 'CM1 − Promos − Ads + Vis', F.cm2, A.cm2, cm2End, false]);
-  const status = (plan, end, cost, l) => {
-    const d = end - plan, ok = cost ? d <= 0 : d >= 0;
-    if (est.length && (l==='Promos' || l==='CM2')) return '<span class="rc-tag warn">⚠ Upload '+est.join(', ')+' promos</span>';
-    return '<span class="rc-tag '+(ok?'ok':'bad')+'">'+(cost ? (ok?'Within plan by ':'Over plan by ') : (ok?'Ahead by ':'Short by '))+fmtL(Math.abs(d))+'</span>';
+  const pace = v => v/n*M.D, perDay = v => left>0 ? fmtL(v/left)+' a day' : '';
+  const L = left+' day'+(left===1?'':'s');
+  // budgets
+  const pLeft = F.promos - A.promos, aLeft = F.adsvis - A.adsvis;
+  // CM2: total spend still allowed in the remaining days so the month lands on planned CM2
+  const cm1End = pace(A.cm1), room = cm1End - F.cm2 - (A.promos + A.adsvis);
+  const paceSpend = (A.promos + A.adsvis)/n*left, cm2End = cm1End - pace(A.promos) - pace(A.adsvis);
+  const bar = (used, plan, bad) => { const w = plan>0 ? Math.min(100, used/plan*100) : 0;
+    return '<div style="height:8px;background:#EEF2F1;border-radius:6px;margin:10px 0 8px;overflow:hidden"><div style="width:'+w+'%;height:100%;background:'+(bad?'#E06464':'#2E9E7E')+'"></div></div><div class="rc-sm" style="margin-bottom:6px">'+(plan>0?Math.round(used/plan*100):0)+'% of '+mon+' plan used · '+Math.round(n/M.D*100)+'% of month gone</div>'; };
+  const line = (k, v) => '<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:2px 0"><span style="color:var(--tx3)">'+k+'</span><b>'+v+'</b></div>';
+  const note = t => '<div style="margin-top:8px;font-size:12.5px;font-weight:600;line-height:1.45">'+t+'</div>';
+  const provisional = est.length ? '<div style="margin-top:6px;font-size:11.5px;color:#9A5B00">⚠ Includes estimated '+est.join(', ')+' promos. Upload the file for the real number.</div>' : '';
+  const budgetCard = (title, plan, used, lft) => {
+    const over = lft < 0;
+    return '<div class="card stat rc-k rc-room '+(over?'bad':'ok')+'"><div class="lbl">'+title+'</div>'
+      + '<div class="val '+(over?'rc-dn':'rc-up')+'">'+(over?'Used up':fmtL(lft)+' left')+'</div>'
+      + bar(used, plan, over)
+      + line('Plan for '+mon, fmtL(plan)) + line('Spent till '+day, fmtL(used)) + line(over?'Over plan by':'Left in plan', '<span class="'+(over?'rc-dn':'rc-up')+'">'+fmtL(Math.abs(lft))+'</span>')
+      + note(over ? '⛔ No '+title.toLowerCase().replace(' budget','')+' budget left for the last '+L+'. Anything more is above plan.' : (left>0 ? '✅ Can spend up to '+perDay(lft)+' for the last '+L+' and stay within plan.' : '✅ Month ended within plan.'))
+      + (title.indexOf('Promos')===0 ? provisional : '') + '</div>';
   };
-  const left$ = (l, plan, act) => (l==='Promos'||l==='Ads + Visibility') ? (plan-act >= 0 ? fmtL(plan-act)+' left' : '<span class="rc-dn">'+fmtL(act-plan)+' over</span>') : '';
-  const tbl = rows.map(([l,sub,plan,act,end,cost]) => '<tr'+(l==='CM2'?' style="border-top:2px solid var(--border)"':'')+'><td><b>'+l+'</b><div class="rc-sm">'+sub+'</div></td><td class="r rc-t">'+fmtL(plan)+'</td><td class="r"><b>'+fmtL(act)+'</b>'+(left$(l,plan,act)?'<div class="rc-sm">'+left$(l,plan,act)+'</div>':'')+'</td><td class="r"><b>'+fmtL(end)+'</b></td><td class="c">'+status(plan,end,cost,l)+'</td></tr>').join('');
-  // plain-language verdict
-  const promoOver = A.promos >= F.promos, avOver = A.adsvis >= F.adsvis;
-  let verdict, good = cm2Gap >= 0;
-  if (good){
-    const where = promoOver && avOver ? 'Both promos and Ads + Vis have used their full plan, so any extra spend is above plan; spend it only if it brings sales.'
-      : promoOver ? 'Promos have already used their full plan, so put any extra into <b>Ads + Visibility</b>.'
-      : avOver ? 'Ads + Vis has already used its full plan, so put any extra into <b>Promos</b>.' : 'Promos and Ads + Vis both still have plan left.';
-    verdict = '✅ <b>CM2 on track.</b> If the current pace continues, '+mon+' ends at <b>'+fmtL(cm2End)+'</b> CM2 vs <b>'+fmtL(F.cm2)+'</b> planned, ahead by <b>'+fmtL(cm2Gap)+'</b>.'
-      + (left>0 ? ' You can spend up to <b>'+fmtL(cm2Gap)+'</b> extra in the last '+left+' day'+(left===1?'':'s')+' (≈ '+fmtL(cm2Gap/left)+' a day) and still hit planned CM2. '+where : '');
-  } else {
-    verdict = '❌ <b>CM2 short of plan.</b> If the current pace continues, '+mon+' ends at <b>'+fmtL(cm2End)+'</b> CM2 vs <b>'+fmtL(F.cm2)+'</b> planned, short by <b>'+fmtL(-cm2Gap)+'</b>.'
-      + (left>0 ? ' To close it in the last '+left+' day'+(left===1?'':'s')+', cut promos and Ads + Vis by about <b>'+fmtL(-cm2Gap/left)+' a day</b> in total'+(pace(A.cm1) < F.cm1 ? ', or lift sales (CM1 is behind plan too).' : '.') : '');
+  const ok = room >= paceSpend;
+  const cm2Card = '<div class="card stat rc-k rc-room '+(ok?'ok':'bad')+'"><div class="lbl">CM2 target</div>'
+    + '<div class="val '+(ok?'rc-up':'rc-dn')+'">'+(left===0 ? (cm2End>=F.cm2?'Hit':'Missed') : room<=0 ? 'Off track' : ok ? 'On track' : 'At risk')+'</div>'
+    + '<div style="height:8px"></div>'
+    + line('Planned CM2 for '+mon, fmtL(F.cm2)) + line('CM2 at month end, current pace', fmtL(cm2End)) + line(cm2End>=F.cm2?'Ahead by':'Short by', '<span class="'+(cm2End>=F.cm2?'rc-up':'rc-dn')+'">'+fmtL(Math.abs(cm2End-F.cm2))+'</span>')
+    + (left>0 ? line('Max spend left to still hit CM2', fmtL(Math.max(0,room))) + line('Spend left at current pace', fmtL(paceSpend)) : '')
+    + note(left===0 ? '' : room<=0 ? '⛔ Even with zero promos and ads from here, CM2 misses plan. Only higher sales can close it.'
+        : ok ? '✅ Keep promos + ads under '+perDay(room)+' in total and CM2 lands on plan.'
+        : '⚠ Current pace is '+perDay(paceSpend)+'. Bring promos + ads down to '+perDay(room)+' in total to hit CM2.')
+    + provisional + '</div>';
+  // what to do: stay inside each budget, and inside the CM2 limit
+  let todo = '';
+  if (left>0){
+    const pl = Math.max(0,pLeft), al = Math.max(0,aLeft), cap = Math.max(0,room);
+    let p = pl, a = al;
+    if (pl+al > cap){ p = pl+al>0 ? cap*pl/(pl+al) : 0; a = pl+al>0 ? cap*al/(pl+al) : 0; }
+    const tag = (v, bl) => v>0 ? 'up to <b>'+perDay(v)+'</b>' : '<b>stop</b> ('+(bl<=0?'budget used up':'CM2 already below plan')+')';
+    todo = '<div class="rc-banner '+(ok?'':'warn')+'" style="margin:14px 0 0;font-size:13px">👉 <b>For the last '+L+' ('+(n+1)+'–'+M.D+' '+mon.slice(0,3)+'):</b> Promos '+tag(p,pl)+' · Ads + Visibility '+tag(a,al)+'.'
+      + ' <span style="font-weight:500">'+(cap<=0 ? 'Every rupee spent now widens the CM2 gap.' : pl+al > cap ? 'Lower than the budget left, because CM2 allows only '+fmtL(cap)+' more spend in total.' : 'This keeps both within plan and CM2 on target.')+'</span></div>';
   }
-  if (est.length) verdict += '<div style="margin-top:6px;color:#9A5B00"><b>⚠ Provisional:</b> '+est.join(', ')+' promos are not uploaded and are taken from the projection. Upload them for the real picture.</div>';
-  return '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">🔮 Month-end outlook · '+left+' day'+(left===1?'':'s')+' left</div><div class="rc-sm">Month end = actual so far ÷ '+n+' days × '+M.D+' days (if the current pace continues)</div></div>'
-    + '<div class="rc-banner '+(good?'':'warn')+'" style="margin:12px 18px;'+(good?'background:#E8F6F1;border-color:#9FD3C6':'background:#FDECEC;border-color:#F3B6B6;color:#8A1F1F')+'">'+verdict+'</div>'
-    + '<div class="twrap"><table class="dash-tbl rc-cmp"><thead><tr><th>Measure</th><th class="r">Plan · full month</th><th class="r">Actual · 1–'+n+'</th><th class="r">Month end at this pace</th><th class="c">vs Plan</th></tr></thead><tbody>'+tbl+'</tbody></table></div></div>';
+  return '<div class="card mb20"><div class="thead-row" style="padding:0 0 12px"><div class="thead-title">💰 Spend check · '+L+' left in '+mon+'</div><div class="rc-sm">Figures till '+day+'. "Current pace" = spend so far ÷ '+n+' days, continued to month end.</div></div>'
+    + '<div class="rc-grid3">'+budgetCard('Promos budget', F.promos, A.promos, pLeft)+budgetCard('Ads + Visibility budget', F.adsvis, A.adsvis, aLeft)+cm2Card+'</div>'+todo+'</div>';
 }
 function rcBrief(M, ps){
   const last = rcLast(M, ps); if (!last) return '';
