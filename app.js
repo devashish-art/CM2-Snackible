@@ -3584,6 +3584,43 @@ async function rcSaveAdsOnly(){
   if (!r.ok){ toast('Not saved: '+(r.err||''),'err'); return; }
   S.data.rc_meta = meta; toast('Ads + Visibility saved'); render();
 }
+// Ads + Visibility: projection by default, actual only when someone enters it
+function rcAvBar(M, ps){
+  return ps.map(p => { const P = M.portals[p]; if (!P.lastDay) return '';
+    const dd = d => +d.slice(8,10)+' '+RC_MN[+d.slice(5,7)-1].slice(0,3), till = dd(P.lastDay), n = +P.lastDay.slice(8,10);
+    const editing = S.rcAvEdit===p, proj = P.avSrc==='projection';
+    let h = '<div class="card mb20" style="padding:14px 18px;border:1.5px solid '+(proj||P.avSrc==='mixed'?'#F5C979':'#9FD3C6')+';background:'+(proj||P.avSrc==='mixed'?'#FFFBF0':'#F3FAF7')+'">'
+      + '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div style="font-size:13px">📣 <b>'+pLabel(p)+' Ads + Visibility, 1–'+till+': '+fmtL(P.av)+'</b> · '
+      + (P.avSrc==='actual' ? '<span class="rc-tag ok">Actual</span> <span class="rc-sm">entered '+rcEsc(P.avAt||'')+(P.avNote?' · '+rcEsc(P.avNote):'')+'</span>'
+        : P.avSrc==='mixed' ? '<span class="rc-tag warn">Part actual, part projection</span> <span class="rc-sm">'+rcEsc(P.avNote)+'</span>'
+        : P.avSrc==='projection' ? '<span class="rc-tag warn">Taken from '+(M.proj.label||'')+' projection</span> <span class="rc-sm">no actual entered: '+fmtL(P.snap?+P.snap.ads||0:0)+' for the month × '+n+'/'+M.D+' days</span>'
+        : '<span class="rc-tag bad">Not entered, no projection</span>')
+      + '</div>'
+      + (isAdmin && !editing ? '<div style="display:flex;gap:8px"><button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="S.rcAvEdit=\''+p+'\';render()">✏ '+(P.avEnt?'Edit actual':'Enter actual')+'</button>'+(P.avEnt?'<button class="btn btn-outline btn-sm" onclick="rcAvReset(\''+p+'\')">↺ Use projection</button>':'')+'</div>' : '')
+      + '</div>';
+    if (isAdmin && editing) h += '<div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="font-size:12.5px">Actual Ads + Visibility spent on '+pLabel(p)+' from <b>1 to '+till+'</b> only (not the full month):</span>'
+      + '<input id="rc-av-in" class="rc-in" type="number" min="0" placeholder="₹ spent 1–'+till+'" value="'+(P.avEnt && P.avEnt.upto===P.lastDay ? P.avEnt.amt : '')+'" style="width:160px">'
+      + '<button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="rcAvSave(\''+p+'\',\''+P.lastDay+'\')">💾 Save</button><button class="btn btn-outline btn-sm" onclick="S.rcAvEdit=null;render()">Cancel</button>'
+      + '<div class="rc-sm" style="width:100%">Projection for these '+n+' days is '+fmtL(P.snap?(+P.snap.ads||0)*n/M.D:0)+'. Leave it if you do not know the actual. When newer files come in, days after '+till+' use the projection until you update this.</div></div>';
+    return h + '</div>'; }).join('');
+}
+async function rcAvSave(p, upto){
+  const v = (document.getElementById('rc-av-in')||{}).value;
+  if (v==='' || isNaN(+v) || +v<0){ toast('Enter the amount spent','err'); return; }
+  const ym = S.rcMonth, meta = JSON.parse(JSON.stringify(rcMeta())); meta.adsvis = meta.adsvis||{};
+  (meta.adsvis[ym] = meta.adsvis[ym]||{})[p] = { amt:+v, upto, at:new Date().toISOString().slice(0,10) };
+  const r = await saveChunk('cm2_chunk_rc_meta', meta);
+  if (!r.ok){ toast('Not saved: '+(r.err||''),'err'); return; }
+  S.data.rc_meta = meta; S.rcAvEdit = null; toast(pLabel(p)+' Ads + Vis saved as actual'); render();
+}
+async function rcAvReset(p){
+  if (!confirm('Remove the entered '+pLabel(p)+' Ads + Visibility and use the projection instead?')) return;
+  const ym = S.rcMonth, meta = JSON.parse(JSON.stringify(rcMeta()));
+  if (meta.adsvis && meta.adsvis[ym]) delete meta.adsvis[ym][p];
+  const r = await saveChunk('cm2_chunk_rc_meta', meta);
+  if (!r.ok){ toast('Not saved: '+(r.err||''),'err'); return; }
+  S.data.rc_meta = meta; toast(pLabel(p)+' Ads + Vis now uses the projection'); render();
+}
 async function rcClearMonth(ym){
   if (!confirm('Remove all Running CM2 uploads for '+rcLabel(ym)+'? CM2 months, projections and City Sales are not touched.')) return;
   for (const k of Object.keys(S.data).filter(k => k.startsWith('rc_'+ym+'_'))){
@@ -3653,11 +3690,6 @@ function rcModel(ym, label){
         x.cm1 = x.ns - x.cogs - x.de - x.lab - x.log; x.adsvis = 0;
       });
     });
-    // Ads + Vis to date: spread over uploaded days and products by net sales
-    const av = adsvis[p] ? +adsvis[p].amt||0 : 0;
-    const totNs = Object.values(prod).reduce((a,pr)=>a+Object.values(pr.days).reduce((b,x)=>b+(x.ns||0),0),0);
-    if (av && totNs>0) Object.values(prod).forEach(pr => Object.values(pr.days).forEach(x => { x.adsvis = av * (x.ns||0)/totNs; }));
-    Object.values(prod).forEach(pr => Object.values(pr.days).forEach(x => { x.cm2 = x.cm1 - x.promos - x.adsvis; }));
     // Analysis date: sales and promos must cover the same days. Cut at whichever file ends first.
     const lastSales = lastDay;
     let lastPromo = lastSales, promoMissing = false;
@@ -3669,6 +3701,19 @@ function rcModel(ym, label){
     const cutoff = !lastSales ? null : (lastPromo && lastPromo < lastSales ? lastPromo : lastSales);
     if (cutoff) Object.values(prod).forEach(pr => Object.keys(pr.days).forEach(d => { if (d > cutoff) delete pr.days[d]; }));
     [...covered].forEach(d => { if (cutoff && d > cutoff) covered.delete(d); });
+    // Ads + Vis for 1..cutoff. Actual if entered, else projection for the same days. Entered till an earlier day: actual + projection for the days after.
+    const nCut = cutoff ? +cutoff.slice(8,10) : 0, projAv = sn ? (+sn.ads||0) : null, ent = adsvis[p] ? Object.assign({}, adsvis[p], { upto: adsvis[p].upto || cutoff }) : null; // older entries had no date: read as till the analysis date
+    let av = 0, avSrc = 'none', avNote = '';
+    if (nCut){
+      if (ent){
+        const nUp = +ent.upto.slice(8,10);
+        if (nUp >= nCut){ av = (+ent.amt||0) * nCut / nUp; avSrc = 'actual'; avNote = nUp>nCut ? 'actual ₹'+fmt(ent.amt)+' till '+(+ent.upto.slice(8))+', scaled to '+nCut+' days' : ''; }
+        else { const extra = projAv!=null ? projAv*(nCut-nUp)/D : 0; av = (+ent.amt||0) + extra; avSrc = 'mixed'; avNote = 'actual ₹'+fmt(ent.amt)+' till '+nUp+' + projection ₹'+fmt(extra)+' for '+(nUp+1)+'–'+nCut; }
+      } else if (projAv!=null){ av = projAv * nCut / D; avSrc = 'projection'; }
+      else M.warn.push(pLabel(p)+': Ads + Visibility not entered and no projection saved, so taken as ₹0. Enter the actual amount.');
+    }
+    const totNs = Object.values(prod).reduce((a,pr)=>a+Object.values(pr.days).reduce((b,x)=>b+(x.ns||0),0),0);
+    Object.values(prod).forEach(pr => Object.values(pr.days).forEach(x => { x.adsvis = totNs>0 ? av*(x.ns||0)/totNs : 0; x.cm2 = x.cm1 - x.promos - x.adsvis; }));
     // No promo file yet: never show promos as ₹0.
     // Promos = projected promos for the same days (actual = target). No projection: last CM2 month's promo % of GMV.
     let promoEst = null;
@@ -3682,7 +3727,7 @@ function rcModel(ym, label){
       promoEst = { amt, src, how };
       M.warn.push(pLabel(p)+' promos not uploaded for '+rcLabel(ym)+': taken as '+how+' from '+(src||'nothing (no projection or earlier month)')+' = ₹'+fmt(amt)+', so CM2 is not overstated. Replaced by actuals as soon as the promo file is uploaded.');
     }
-    M.portals[p] = { cfg, comm, tax, rates:{ de:rDE, lab:rLab, log:rLog }, prod, covered, lastDay: cutoff, lastSales, lastPromo, promoMissing, promoEst, av, avAt: adsvis[p] ? adsvis[p].at : '', snap: sn || null,
+    M.portals[p] = { cfg, comm, tax, rates:{ de:rDE, lab:rLab, log:rLog }, prod, covered, lastDay: cutoff, lastSales, lastPromo, promoMissing, promoEst, av, avSrc, avNote, avEnt: ent, avAt: ent ? ent.at : '', snap: sn || null,
       noCost, noMaster, files:{ sales: sales?sales.files:[], promos: (promoD||promoR)?(promoD||promoR).files:[] } };
     if (Object.keys(noMaster).length) M.warn.push(pLabel(p)+': '+Object.keys(noMaster).length+' product code(s) not identified');
     if (Object.keys(noCost).length) M.warn.push(pLabel(p)+': no cost for '+Object.values(noCost).join(', '));
@@ -3736,7 +3781,7 @@ function viewRunning(){
   if (!anyData) return h + '<div class="card empty"><div class="eicon">🏃</div><p>No weekly files uploaded for '+rcLabel(ym)+' yet.'+(isAdmin?'<br>Click <b>⬆ Upload weekly files</b> to start.':'')+'</p></div>';
   const wl = M.warn.filter(w => ps.some(p => w.indexOf(pLabel(p))===0));
   if (wl.length) h += '<div class="ue-map-bar warn" style="margin:0 0 14px">'+wl.map(rcEsc).join(' · ')+'</div>';
-  h += rcScorecard(M, ps) + rcRoom(M, ps) + rcBrief(M, ps) + rcWeekTable(M, ps) + rcProdTable(M, ps) + rcRecon(M);
+  h += rcAvBar(M, ps) + rcScorecard(M, ps) + rcRoom(M, ps) + rcBrief(M, ps) + rcWeekTable(M, ps) + rcProdTable(M, ps) + rcRecon(M);
   return h;
 }
 function rcCss(){
@@ -3775,6 +3820,7 @@ function rcRoom(M, ps){
   if (!F.has) return '';
   const mon = RC_MN[+M.ym.slice(5,7)-1], day = +last.slice(8,10)+' '+mon.slice(0,3);
   const est = ps.filter(p => M.portals[p].promoMissing).map(pLabel);
+  const avProj = ps.filter(p => ['projection','mixed'].includes(M.portals[p].avSrc)).map(pLabel);
   const pace = v => v/n*M.D, perDay = v => left>0 ? fmtL(v/left)+' a day' : '';
   const L = left+' day'+(left===1?'':'s');
   // budgets
@@ -3794,7 +3840,7 @@ function rcRoom(M, ps){
       + bar(used, plan, over)
       + line('Plan for '+mon, fmtL(plan)) + line('Spent till '+day, fmtL(used)) + line(over?'Over plan by':'Left in plan', '<span class="'+(over?'rc-dn':'rc-up')+'">'+fmtL(Math.abs(lft))+'</span>')
       + note(over ? '⛔ No '+title.toLowerCase().replace(' budget','')+' budget left for the last '+L+'. Anything more is above plan.' : (left>0 ? '✅ Can spend up to '+perDay(lft)+' for the last '+L+' and stay within plan.' : '✅ Month ended within plan.'))
-      + (title.indexOf('Promos')===0 ? provisional : '') + '</div>';
+      + (title.indexOf('Promos')===0 ? provisional : avProj.length ? '<div style="margin-top:6px;font-size:11.5px;color:#9A5B00">⚠ '+avProj.join(', ')+' Ads + Vis taken from the projection. Enter the actual for the real number.</div>' : '') + '</div>';
   };
   const ok = room >= paceSpend;
   const cm2Card = '<div class="card stat rc-k rc-room '+(ok?'ok':'bad')+'"><div class="lbl">CM2 target</div>'
@@ -3880,6 +3926,8 @@ function rcScorecard(M, ps){
   const fv = (v,t) => t==='pct' ? fmtPct(v) : '₹'+fmt(v);
   const est = ps.filter(p => M.portals[p].promoMissing);
   const rows = lines.map(([l,a,t,f,cost,ty]) => {
+    const avP = ps.filter(p => M.portals[p].avSrc==='projection' || M.portals[p].avSrc==='mixed');
+    if (avP.length && /^Ads/.test(l)) l += ' <span class="rc-tag" style="background:#FFF4D6;color:#9A6B00">Projection · '+avP.map(pLabel).join(', ')+'</span>';
     if (est.length && /^Promos/.test(l)) l += ' <span class="rc-tag" style="background:#FFF4D6;color:#9A6B00">Estimated · '+est.map(pLabel).join(', ')+'</span>';
     let gap = '—', st = '<span style="color:var(--tx3)">—</span>';
     const provisional = est.length && /^(Promos|CM2)/.test(l);
@@ -3891,6 +3939,7 @@ function rcScorecard(M, ps){
       const d = a - t, good = cost ? d<=0 : d>=0;
       gap = '<span class="'+(good?'rc-up':'rc-dn')+'">'+(d>=0?'+':'−')+(ty==='pct'?Math.abs(d).toFixed(2)+' pp':'₹'+fmt(Math.abs(d)))+'</span>'+(ty==='amt'&&t?' <span class="rc-sm">('+(d>=0?'+':'−')+Math.abs(d/Math.abs(t)*100).toFixed(1)+'%)</span>':'');
       st = good ? '<span class="rc-tag ok">'+(cost?'Within plan':'On / above plan')+'</span>' : '<span class="rc-tag bad">'+(cost?'Over plan':'Below plan')+'</span>';
+      if (/^Ads/.test(l) && ps.every(p => M.portals[p].avSrc==='projection')) st = '<span class="rc-tag" style="background:#FFF4D6;color:#9A6B00">= Projection · enter actual</span>';
     }
     return '<tr><td><b>'+l+'</b></td><td class="r">'+(T.has?fv(f,ty):'—')+'</td><td class="r">'+(T.has?fv(t,ty):'—')+'</td><td class="r"><b>'+fv(a,ty)+'</b></td><td class="r">'+gap+'</td><td class="c">'+st+'</td></tr>';
   }).join('');
@@ -3959,10 +4008,10 @@ function rcStatusCard(M){
   const kinds = [['blinkit','sales','Blinkit Sales + Promos'],['zepto','sales','Zepto Sales'],['zepto','promos','Zepto Promos'],['instamart','sales','Instamart Sales'],['instamart','promos','Instamart Promos']];
   const cov = (p,t) => { const c = rcChunk(M.ym,p,t); if (!c) return new Set(); const s = new Set(); c.rows.forEach(r => { if (t==='promos' && p==='zepto') rcDayList(r[0],r[1]).forEach(d=>s.add(d)); else s.add(r[0]); }); return s; };
   const rows = kinds.map(([p,t,l]) => { const s = cov(p,t); return '<tr><td>'+l+'</td>'+M.weeks.map(w => { const ds = rcDayList(w.from,w.to), have = ds.filter(d=>s.has(d)).length; return '<td>'+(have===ds.length?'<span class="rc-ok">✓</span>':have?'<span style="color:#C98A00;font-weight:700">'+have+'/'+ds.length+'</span>':'<span class="rc-no">✗</span>')+'</td>'; }).join('')+'</tr>'; }).join('');
-  const av = RC_P.map(p => { const P = M.portals[p]; return pLabel(p)+' '+(P.av?fmtL(P.av)+' <span style="color:var(--tx3)">('+P.avAt+')</span>':'<span class="rc-dn">Not Entered</span>'); }).join(' · ');
+  const av = RC_P.filter(p => M.portals[p].lastDay).map(p => { const P = M.portals[p]; return pLabel(p)+' '+fmtL(P.av)+' <span style="color:var(--tx3)">('+(P.avSrc==='actual'?'actual':P.avSrc==='mixed'?'actual + projection':P.avSrc==='projection'?'projection':'none')+')</span>'; }).join(' · ') || '—';
   return '<div class="card tcard mb20"><div class="thead-row"><div class="thead-title">Upload Status · '+rcLabel(M.ym)+'</div><div style="font-size:11.5px;color:var(--tx3)">✓ All Days In · ✗ Missing</div></div>'
     +'<div class="twrap"><table class="dash-tbl rc-chk"><thead><tr><th>File</th>'+M.weeks.map(w=>'<th>W'+w.n+' · '+(+w.from.slice(8))+'–'+(+w.to.slice(8))+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>'
-    +'<div style="padding:10px 18px;font-size:12px">Ads + Visibility to Date: '+av+(isAdmin?' <a href="#" onclick="S.rcUpOpen=true;render();return false" style="margin-left:8px;color:var(--green);font-weight:600">Update</a>':'')+(isAdmin&&rcMonthsWithData().includes(M.ym)?' <a href="#" onclick="rcClearMonth(\''+M.ym+'\');return false" style="margin-left:12px;color:var(--neg)">Clear Month</a>':'')+'</div></div>';
+    +'<div style="padding:10px 18px;font-size:12px">Ads + Visibility to Date: '+av+(isAdmin&&rcMonthsWithData().includes(M.ym)?' <a href="#" onclick="rcClearMonth(\''+M.ym+'\');return false" style="margin-left:12px;color:var(--neg)">Clear Month</a>':'')+'</div></div>';
 }
 // Month end: running totals vs the CM2 month once it is saved
 function rcRecon(M){
@@ -4011,10 +4060,6 @@ function rcUploadCard(ym){
   }
   // NLC changes for Instamart (collapsed)
   if (U.files.some(f => f.p==='instamart' && !f.err)) h += rcNlcBox(upYm, U);
-  // Ads + Vis
-  h += '<div style="padding:12px 18px;display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end"><div class="thead-title" style="width:100%">Ads + Visibility spent so far in '+rcLabel(upYm)+' (₹, total to date)</div>'
-    + RC_P.map(p => '<div><div style="font-size:11px;color:var(--tx3);font-weight:600">'+pLabel(p)+'</div><input id="rc-av-'+p+'" class="rc-in" type="number" value="'+(U.adsvis&&U.adsvis[p]!=null?U.adsvis[p]:(saved[p]?saved[p].amt:''))+'" onchange="RC_UP=RC_UP||{files:[],newCodes:{},nlc:{},adsvis:{}};RC_UP.adsvis[\''+p+'\']=this.value"></div>').join('')
-    + (!U.files.length?'<button class="btn btn-outline btn-sm" onclick="rcSaveAdsOnly()">Save Ads + Vis only</button>':'')+'</div>';
   h += '<div style="padding:4px 18px 16px;display:flex;gap:10px;align-items:center"><button id="rc-save" class="btn btn-sm" style="background:var(--green);color:#fff;padding:8px 18px"'+(U.files.filter(f=>!f.err).length?'':' disabled')+' onclick="rcSave()">💾 Save upload</button>'
     + '<button class="btn btn-outline btn-sm" onclick="RC_UP=null;S.rcUpOpen=false;render()">Cancel</button></div></div>';
   return h;
@@ -4103,7 +4148,7 @@ async function rcSnapSave(){
   const at = new Date();
   const snap = { ym, at: at.toISOString(), atLabel: at.toLocaleString('en-IN',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}), note,
     scenario: M.proj.label || null, projection: M.proj.label ? M.proj.snaps : null,
-    portals: Object.fromEntries(RC_P.map(p => { const P = M.portals[p]; return [p, { lastSales:P.lastSales, lastPromo:P.lastPromo, analysedTo:P.lastDay, promoMissing:P.promoMissing, promoEst:P.promoEst||null, adsVisToDate:P.av, adsVisEnteredOn:P.avAt, rates:P.rates, commission:P.comm, gst:P.tax, files:P.files }]; })),
+    portals: Object.fromEntries(RC_P.map(p => { const P = M.portals[p]; return [p, { lastSales:P.lastSales, lastPromo:P.lastPromo, analysedTo:P.lastDay, promoMissing:P.promoMissing, promoEst:P.promoEst||null, adsVisToDate:P.av, adsVisSource:P.avSrc, adsVisNote:P.avNote||'', adsVisEnteredOn:P.avAt, rates:P.rates, commission:P.comm, gst:P.tax, files:P.files }]; })),
     warnings: M.warn, scopes };
   const key = 'rcsnap_'+ym+'_'+at.toISOString().replace(/[^0-9]/g,'').slice(0,14);
   const r = await saveChunk('cm2_chunk_'+key, snap);
@@ -4133,7 +4178,7 @@ function rcSnapViewer(sn, key){
   const fv = (v,t) => v==null ? '—' : t==='pct' ? fmtPct(v) : '₹'+fmt(v);
   const dd = x => x ? +x.slice(8)+' '+RC_MN[+x.slice(5,7)-1].slice(0,3) : '—';
   const pInfo = RC_P.filter(p => sn.portals[p] && sn.portals[p].lastSales).map(p => { const P = sn.portals[p];
-    return '<li><b>'+pLabel(p)+'</b>: sales till '+dd(P.lastSales)+' · promos '+(p==='blinkit'?'in sales file':P.promoMissing?'not uploaded (taken as '+(P.promoEst?P.promoEst.how:'')+')':'till '+dd(P.lastPromo))+' · analysed to '+dd(P.analysedTo)+' · Ads + Vis entered ₹'+fmt(P.adsVisToDate||0)+'</li>'; }).join('');
+    return '<li><b>'+pLabel(p)+'</b>: sales till '+dd(P.lastSales)+' · promos '+(p==='blinkit'?'in sales file':P.promoMissing?'not uploaded (taken as '+(P.promoEst?P.promoEst.how:'')+')':'till '+dd(P.lastPromo))+' · analysed to '+dd(P.analysedTo)+' · Ads + Vis ₹'+fmt(P.adsVisToDate||0)+' ('+(P.adsVisSource==='projection'?'from projection':P.adsVisSource==='mixed'?'actual + projection':'actual')+')</li>'; }).join('');
   let h = rcCss()+'<div class="ph"><div><div class="ph-title">📸 Snapshot · '+rcLabel(sn.ym)+' <span class="rc-draft">FROZEN</span></div><div class="ph-sub">Saved '+rcEsc(sn.atLabel)+' · compared with '+(sn.scenario||'no projection')+(sn.note?' · '+rcEsc(sn.note):'')+'</div></div>'
     + '<div class="ph-right" style="gap:8px">'+seg+'<button class="btn btn-outline btn-sm" onclick="rcSnapExcel(\''+key+'\')">⬇ Excel</button><button class="btn btn-sm" style="background:var(--green);color:#fff" onclick="S.rcSnapView=null;render()">← Back to live view</button></div></div>'
     + '<div class="rc-banner">Variance analysed up to <b>'+dd(d && d.analysedTo)+'</b> ('+(d?d.days:0)+' days)<ul class="rc-dates">'+pInfo+'</ul></div>'
@@ -4153,9 +4198,9 @@ function rcSnapExcel(key){
   rcLoadXLSX().then(() => {
     const wb = XLSX.utils.book_new(), r2 = v => v==null ? '' : Math.round(v*100)/100;
     const info = [['Running CM2 snapshot', rcLabel(sn.ym)], ['Saved', sn.atLabel], ['Compared with', sn.scenario||'No projection'], ['Note', sn.note||''], [],
-      ['Portal','Sales till','Promos till','Analysed up to','Promos missing?','Promos taken as','Ads + Vis entered (₹, to date)','Entered on','Commission %','GST %','Direct Exp % NS','Labour % NS','Logistics % NS','Sales files','Promo files']];
+      ['Portal','Sales till','Promos till','Analysed up to','Promos missing?','Promos taken as','Ads + Vis to date (₹)','Ads + Vis source','Entered on','Commission %','GST %','Direct Exp % NS','Labour % NS','Logistics % NS','Sales files','Promo files']];
     RC_P.forEach(p => { const P = sn.portals[p]; if (!P) return;
-      info.push([pLabel(p), P.lastSales||'', p==='blinkit'?'in sales file':(P.lastPromo||''), P.analysedTo||'', P.promoMissing?'Yes':'No', P.promoEst?P.promoEst.how+' ('+P.promoEst.src+') = ₹'+fmt(P.promoEst.amt):'', P.adsVisToDate||0, P.adsVisEnteredOn||'',
+      info.push([pLabel(p), P.lastSales||'', p==='blinkit'?'in sales file':(P.lastPromo||''), P.analysedTo||'', P.promoMissing?'Yes':'No', P.promoEst?P.promoEst.how+' ('+P.promoEst.src+') = ₹'+fmt(P.promoEst.amt):'', P.adsVisToDate||0, (P.adsVisSource||'actual')+(P.adsVisNote?' · '+P.adsVisNote:''), P.adsVisEnteredOn||'',
         r2((P.commission||0)*100), r2((P.gst||0)*100), r2((P.rates||{}).de*100), r2((P.rates||{}).lab*100), r2((P.rates||{}).log*100),
         ((P.files||{}).sales||[]).map(f=>f.file+' ('+f.from+' to '+f.to+')').join('; '), ((P.files||{}).promos||[]).map(f=>f.file+' ('+f.from+' to '+f.to+')').join('; ')]); });
     if ((sn.warnings||[]).length){ info.push([]); info.push(['Warnings']); sn.warnings.forEach(w => info.push([w])); }
