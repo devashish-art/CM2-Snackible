@@ -693,6 +693,27 @@ function exportCombinedRange() {
     wsS['!freeze'] = { xSplit: 1, ySplit: 3 };
     XLSX.utils.book_append_sheet(wb, wsS, 'SKU Combined');
 
+    // SKU Combined by Month: the same table for each month on its own, one block per month (filter on Month)
+    if (months.length > 1) {
+      const mb = [['SKU Combined by Month · ' + rangeLbl + ' · each month separately, same product on all portals added into one row'], [], ['Month', ...XH]];
+      months.forEach(m => {
+        const MS = combSkuGroups([m]); if (!MS.list.length) return;
+        MS.list.forEach(G => mb.push([m, ...xr(G.label, G, G.acc)]));
+        const tr = xr('▶ ' + m + ' TOTAL', null, MS.total);
+        PP.forEach((p, i) => { const ns = MS.list.reduce((s,G)=>s+(G.byP[p]?G.byP[p].netSales:0),0), cm = MS.list.reduce((s,G)=>s+(G.byP[p]?G.byP[p].cm2:0),0); tr[24+i*3] = r2(ns); tr[25+i*3] = r2(cm); tr[26+i*3] = ns>0 ? p4(cm/ns*100) : 0; });
+        mb.push([m, ...tr]); mb.push([]);
+      });
+      const wsM = XLSX.utils.aoa_to_sheet(mb);
+      for (let R = 3; R < mb.length; R++) for (let C = 6; C < 34; C++) {
+        const cell = wsM[XLSX.utils.encode_cell({ r: R, c: C })];
+        if (cell && cell.t === 'n') cell.z = pctC.includes(C-1) ? '0.00%' : '#,##0.00';
+      }
+      wsM['!cols'] = [{wch:16},{wch:44},{wch:11},{wch:10},{wch:26},{wch:10},...XH.slice(5, 33).map(h => ({wch:Math.max(12, h.length+2)})),{wch:90}];
+      wsM['!freeze'] = { xSplit: 2, ySplit: 3 };
+      wsM['!autofilter'] = { ref: XLSX.utils.encode_range({ s:{r:2,c:0}, e:{r:mb.length-1, c:XH.length} }) };
+      XLSX.utils.book_append_sheet(wb, wsM, 'SKU Combined by Month');
+    }
+
     monthSheets.forEach(([m, aoa]) => {
       const ws = XLSX.utils.aoa_to_sheet(aoa);
       fmtSheet(ws, aoa.length, PCT_COLS, HEAD.length);
