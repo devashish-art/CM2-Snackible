@@ -475,6 +475,67 @@ function exportAllPortalsCurrentMonth() {
 }
 
 // ── Combined Export (one sheet per month, all 3 portals, plain values) ──
+// SKU level across portals: each SKU's P&L (same allocation as totals()) summed by SKU_Map Master · Pack
+function combSkuGroups(months) {
+  const KEYS = ['gmv','commission','grossSales','taxAmt','netSales','qty','cogs','directExp','grossMargin','labour','logistics','cm1','promos','ads','vis','cm2'];
+  const blank = () => { const a = {}; KEYS.forEach(k => a[k] = 0); return a; };
+  const add = (a, c) => KEYS.forEach(k => a[k] += c[k] || 0);
+  const groups = {}, all = blank();
+  months.forEach(m => ['blinkit','zepto','instamart'].forEach(p => {
+    const e = S.data[dKey(p, m)]; if (!e) return;
+    const cfg = e.config || S.config[p], pt = e.portalTotals || {}, npt = e.nlcTotals || e.portalTotals || {};
+    const splitBy = pt.splitBy || npt.splitBy || 'netSales';
+    const grp = (arr, isNLC, g) => {
+      const raw = arr.map(x => { const c = calcSKU(x, cfg, isNLC, 0, 0, 0); return splitBy === 'qty' ? (c.qty || +x.qty || 0) : (c.netSales || 0); });
+      const tw = raw.reduce((a, v) => a + v, 0);
+      arr.forEach((x, i) => {
+        const sh = tw > 0 ? raw[i] / tw : 0;
+        const c = calcSKU(x, cfg, isNLC, blankOrUndef(x.ads) ? (g.ads||0)*sh : 0, blankOrUndef(x.visibility) ? (g.vis||0)*sh : 0, blankOrUndef(x.promos) ? (g.promos||0)*sh : 0);
+        const mp = ueMapLookup(p, x.name);
+        let key, label, mapped = !!mp;
+        if (mp) { key = 'M|' + mp.master.toLowerCase() + '|' + mp.pack; label = mp.master + (mp.pack ? ' · ' + mp.pack : ''); }
+        else { const gr = ueGrams(x.name); key = 'A|' + (ueKey(x.name) || x.name) + '|' + gr; label = ueDisplay(x.name) + (gr ? ' · ' + gr : ''); }
+        const G = groups[key] = groups[key] || { label, mapped, acc: blank(), byP: {}, nlc: false, names: new Set(), months: new Set() };
+        add(G.acc, c); add(all, c);
+        const bp = G.byP[p] = G.byP[p] || blank(); add(bp, c);
+        if (isNLC) G.nlc = true; G.names.add(pLabel(p) + ': ' + x.name); G.months.add(m);
+      });
+    };
+    grp(e.skus || [], false, pt); grp(e.nlcSkus || [], true, npt);
+  }));
+  const fin = a => { a.cm1Pct = a.netSales > 0 ? a.cm1/a.netSales*100 : 0; a.cm2Pct = a.netSales > 0 ? a.cm2/a.netSales*100 : 0; a.costUnit = a.qty > 0 ? a.cogs/a.qty : 0; return a; };
+  const list = Object.values(groups).map(G => { fin(G.acc); Object.values(G.byP).forEach(fin); return G; }).sort((a, b) => b.acc.netSales - a.acc.netSales);
+  return { list, total: fin(all) };
+}
+
+function combSkuCard(months, periodLabel) {
+  if (!UE_MAP && typeof ueLoadMap === 'function') ueLoadMap();
+  if (UE_MAP_LOADING) return '<div class="card tcard mt20" style="margin-top:20px;padding:18px;color:var(--tx3)">Loading SKU_Map to group SKUs across portals…</div>';
+  const { list, total } = combSkuGroups(months);
+  if (!list.length) return '';
+  const q = (S.combSkuQ || '').toLowerCase();
+  const shown = q ? list.filter(g => g.label.toLowerCase().includes(q)) : list;
+  const P = ['blinkit','zepto','instamart'];
+  const rs = v => '₹' + fmt(v);
+  const pct = v => '<span class="pill ' + pc(v) + '" style="font-size:10px">' + fmtPct(v) + '</span>';
+  const cell = (a, k) => '<td class="r">' + rs(a[k]) + '</td>';
+  const pcm2 = G => P.map(p => { const b = G.byP[p]; return '<td class="r" style="border-left:' + (p==='blinkit'?'2px solid var(--border)':'0') + '">' + (b ? rs(b.cm2) + '<div style="font-size:10px;color:var(--tx3)">' + fmtPct(b.cm2Pct) + '</div>' : '<span style="color:var(--tx3)">—</span>') + '</td>'; }).join('');
+  const row = G => { const a = G.acc;
+    return '<tr><td title="' + rcEscC([...G.names].join('\n')) + '"><b>' + rcEscC(G.label) + '</b>' + (G.nlc ? ' <span class="ntag">NLC</span>' : '') + (G.mapped ? '' : ' <span style="font-size:10px;color:#C0392B;font-weight:600">not in SKU_Map</span>') + '<div style="font-size:10px;color:var(--tx3)">' + P.filter(p => G.byP[p]).map(pLabel).join(' · ') + '</div></td>'
+      + '<td class="r">' + fmt(a.qty) + '</td>' + cell(a,'gmv') + cell(a,'netSales') + '<td class="r">' + (a.qty > 0 ? '₹' + a.costUnit.toFixed(2) : '—') + '</td>' + cell(a,'cogs') + cell(a,'grossMargin') + cell(a,'cm1') + '<td class="r">' + pct(a.cm1Pct) + '</td>'
+      + cell(a,'promos') + cell(a,'ads') + cell(a,'vis') + '<td class="r"><b>' + rs(a.cm2) + '</b></td><td class="r">' + pct(a.cm2Pct) + '</td>' + pcm2(G) + '</tr>'; };
+  const t = total, unm = list.filter(g => !g.mapped).length;
+  const tp = P.map(p => { const b = list.reduce((s, G) => s + (G.byP[p] ? G.byP[p].cm2 : 0), 0); return '<td class="r">' + rs(b) + '</td>'; }).join('');
+  return '<div class="card tcard" style="margin-top:20px"><div class="thead-row"><div class="thead-title">SKU Level Combined CM2 · ' + periodLabel + '</div>'
+    + '<div style="display:flex;gap:10px;align-items:center"><span style="font-size:11.5px;color:var(--tx3)">' + list.length + ' SKUs · same product on all portals added into one row (SKU_Map Master · Pack)' + (unm ? ' · <span style="color:#C0392B">' + unm + ' not in SKU_Map</span>' : '') + '</span>'
+    + '<input class="msel" placeholder="Search SKU" value="' + rcEscC(S.combSkuQ || '') + '" oninput="S.combSkuQ=this.value;clearTimeout(window._csq);window._csq=setTimeout(()=>{render();const i=document.querySelector(\'input[placeholder=&quot;Search SKU&quot;]\');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},300)" style="width:170px"></div></div>'
+    + '<div class="twrap" style="max-height:620px"><table><thead><tr><th rowspan="2">SKU (all portals)</th><th class="r" rowspan="2">Qty</th><th class="r" rowspan="2">GMV</th><th class="r" rowspan="2">Net Sales</th><th class="r" rowspan="2">Cost/Unit</th><th class="r" rowspan="2">COGS</th><th class="r" rowspan="2">Gross Margin</th><th class="r" rowspan="2">CM1</th><th class="r" rowspan="2">CM1%</th><th class="r" rowspan="2">Promos</th><th class="r" rowspan="2">Ads</th><th class="r" rowspan="2">Visibility</th><th class="r" rowspan="2">CM2</th><th class="r" rowspan="2">CM2%</th><th class="c" colspan="3" style="border-left:2px solid var(--border)">CM2 by Portal</th></tr>'
+    + '<tr>' + P.map(p => '<th class="r"' + (p==='blinkit' ? ' style="border-left:2px solid var(--border)"' : '') + '>' + pLabel(p) + '</th>').join('') + '</tr></thead><tbody>' + shown.map(row).join('')
+    + (q ? '' : '<tr class="gt"><td>Total (ties to Combined)</td><td class="r">' + fmt(t.qty) + '</td>' + cell(t,'gmv') + cell(t,'netSales') + '<td></td>' + cell(t,'cogs') + cell(t,'grossMargin') + cell(t,'cm1') + '<td class="r">' + pct(t.cm1Pct) + '</td>' + cell(t,'promos') + cell(t,'ads') + cell(t,'vis') + '<td class="r">' + rs(t.cm2) + '</td><td class="r">' + pct(t.cm2Pct) + '</td>' + tp + '</tr>')
+    + '</tbody></table></div><div style="padding:8px 18px;font-size:11px;color:var(--tx3)">Hover a SKU to see its listing name on each portal. Each portal row uses that portal\'s own commission, GST, cost and Ads/Vis/Promos split, exactly as in its CM2 tab, then the rows are added.</div></div>';
+}
+const rcEscC = v => String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
 function exportCombinedRange() {
   const months = (window.COMB_SEL || []).filter(m => ['blinkit','zepto','instamart'].some(p => S.data[dKey(p,m)]));
   if (!months.length) { toast('No data for selected period', 'err'); return; }
@@ -607,6 +668,30 @@ function exportCombinedRange() {
     wsC['!cols'] = [{wch:12},{wch:48},{wch:9},{wch:10},...CH.slice(4, 23).map(h => ({wch:Math.max(12, h.length+2)})),{wch:90}];
     wsC['!freeze'] = { xSplit: 2, ySplit: 3 };
     XLSX.utils.book_append_sheet(wb, wsC, 'SKU Cumulative');
+
+    // SKU Combined: the same product on all portals added into one row, with CM2 by portal
+    const SC = combSkuGroups(months), PP = ['blinkit','zepto','instamart'];
+    const XH = ['SKU (Master · Pack)','In SKU_Map','NLC on any portal','Portals','Months with sales','Qty','GMV','Commission','Gross Sales','GST','Net Sales','Avg Cost/Unit','COGS','Direct Exp',
+      'Gross Margin','Labour','Logistics','CM1','CM1%','Promos','Ads','Visibility','CM2','CM2%', ...PP.flatMap(p => [pLabel(p)+' Net Sales', pLabel(p)+' CM2', pLabel(p)+' CM2%']), 'Portal listing names'];
+    const xr = (lbl, G, a) => [lbl, G ? (G.mapped?'Yes':'No') : '', G ? (G.nlc?'Yes':'') : '', G ? PP.filter(p=>G.byP[p]).map(pLabel).join(', ') : '', G ? G.months.size : '',
+      r2(a.qty), r2(a.gmv), r2(a.commission), r2(a.grossSales), r2(a.taxAmt), r2(a.netSales), a.qty>0 ? r2(a.cogs/a.qty) : '', r2(a.cogs), r2(a.directExp), r2(a.grossMargin), r2(a.labour), r2(a.logistics),
+      r2(a.cm1), p4(a.cm1Pct), r2(a.promos), r2(a.ads), r2(a.vis), r2(a.cm2), p4(a.cm2Pct),
+      ...PP.flatMap(p => { const b = G ? G.byP[p] : null; return b ? [r2(b.netSales), r2(b.cm2), p4(b.cm2Pct)] : (G ? ['','',''] : ['','','']); }),
+      G ? [...G.names].join(' ; ') : ''];
+    const sc = [['SKU Combined · ' + rangeLbl + ' · same product on Blinkit, Zepto and Instamart added into one row'], [], XH];
+    SC.list.forEach(G => sc.push(xr(G.label, G, G.acc)));
+    const totRow = xr('▶ TOTAL (ties to Combined)', null, SC.total);
+    PP.forEach((p, i) => { const ns = SC.list.reduce((s,G)=>s+(G.byP[p]?G.byP[p].netSales:0),0), cm = SC.list.reduce((s,G)=>s+(G.byP[p]?G.byP[p].cm2:0),0); totRow[24+i*3] = r2(ns); totRow[25+i*3] = r2(cm); totRow[26+i*3] = ns>0 ? p4(cm/ns*100) : 0; });
+    sc.push(totRow);
+    const wsS = XLSX.utils.aoa_to_sheet(sc);
+    const pctC = [18, 23, 26, 29, 32];
+    for (let R = 3; R < sc.length; R++) for (let C = 5; C < 33; C++) {
+      const cell = wsS[XLSX.utils.encode_cell({ r: R, c: C })];
+      if (cell && cell.t === 'n') cell.z = pctC.includes(C) ? '0.00%' : '#,##0.00';
+    }
+    wsS['!cols'] = [{wch:44},{wch:11},{wch:10},{wch:26},{wch:10},...XH.slice(5, 33).map(h => ({wch:Math.max(12, h.length+2)})),{wch:90}];
+    wsS['!freeze'] = { xSplit: 1, ySplit: 3 };
+    XLSX.utils.book_append_sheet(wb, wsS, 'SKU Combined');
 
     monthSheets.forEach(([m, aoa]) => {
       const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -1796,7 +1881,8 @@ function viewCombined(){
     +combKpiCards(comb,selMonths,mode)
     +'<div class="g3 mb20">'+pCards+'</div>'
     +'<div class="card tcard"><div class="thead-row"><div class="thead-title">Portal Comparison · '+periodLabel+'</div></div><div class="twrap"><table><thead><tr><th>Portal</th><th class="r">GMV</th><th class="r">Net Sales</th><th class="r">Gross Margin</th><th class="r">CM1 ₹</th><th class="r">CM1% Net</th><th class="r">CM1% GMV</th><th class="r">Promos ₹</th><th class="r">Ads+Vis ₹</th><th class="r">CM2 ₹</th><th class="r">CM2% Net</th><th class="r">CM2% GMV</th></tr></thead><tbody>'+cmpRows
-    +'<tr class="gt"><td>Combined</td><td class="r">₹'+fmt(comb.gmv)+'</td><td class="r">₹'+fmt(comb.netSales)+'</td><td class="r">₹'+fmt(comb.grossMargin)+'</td><td class="r">₹'+fmt(comb.cm1)+'</td><td class="r"><span class="pill '+pc(cCM1)+'" style="font-size:10px">'+fmtPct(cCM1)+'</span></td><td class="r"><span class="pill '+pc(cCM1gmv)+'" style="font-size:10px">'+fmtPct(cCM1gmv)+'</span></td><td class="r">₹'+fmt(comb.promos)+'</td><td class="r">₹'+fmt(comb.ads+comb.vis)+'</td><td class="r">₹'+fmt(comb.cm2)+'</td><td class="r"><span class="pill '+pc(cCM2)+'" style="font-size:10px">'+fmtPct(cCM2)+'</span></td><td class="r"><span class="pill '+pc(cCM2gmv)+'" style="font-size:10px">'+fmtPct(cCM2gmv)+'</span></td></tr></tbody></table></div></div>';
+    +'<tr class="gt"><td>Combined</td><td class="r">₹'+fmt(comb.gmv)+'</td><td class="r">₹'+fmt(comb.netSales)+'</td><td class="r">₹'+fmt(comb.grossMargin)+'</td><td class="r">₹'+fmt(comb.cm1)+'</td><td class="r"><span class="pill '+pc(cCM1)+'" style="font-size:10px">'+fmtPct(cCM1)+'</span></td><td class="r"><span class="pill '+pc(cCM1gmv)+'" style="font-size:10px">'+fmtPct(cCM1gmv)+'</span></td><td class="r">₹'+fmt(comb.promos)+'</td><td class="r">₹'+fmt(comb.ads+comb.vis)+'</td><td class="r">₹'+fmt(comb.cm2)+'</td><td class="r"><span class="pill '+pc(cCM2)+'" style="font-size:10px">'+fmtPct(cCM2)+'</span></td><td class="r"><span class="pill '+pc(cCM2gmv)+'" style="font-size:10px">'+fmtPct(cCM2gmv)+'</span></td></tr></tbody></table></div></div>'
+    +combSkuCard(selMonths,periodLabel);
 }
 
 // ── TRENDS ────────────────────────────────────────────
@@ -2409,7 +2495,7 @@ function ueLoadMap(force){
       if(force) toast('SKU_Map reloaded · '+n+' rows');
     })
     .catch(()=>{ UE_MAP={}; UE_MAP_ERR=true; })
-    .finally(()=>{ UE_MAP_LOADING=false; const fs=document.fullscreenElement||document.webkitFullscreenElement||document.querySelector('.sku-card.is-fs'); if(S.view==='unit'||S.view==='running'||S.view==='entry'||(S.view==='dashboard'&&!fs)) render(); });
+    .finally(()=>{ UE_MAP_LOADING=false; const fs=document.fullscreenElement||document.webkitFullscreenElement||document.querySelector('.sku-card.is-fs'); if(S.view==='unit'||S.view==='running'||S.view==='entry'||S.view==='combined'||(S.view==='dashboard'&&!fs)) render(); });
 }
 // Name normalisers: case, punctuation and spacing never matter; ueBase also drops pack size
 function ueNorm(n){ return String(n||'').toLowerCase().replace(/[^a-z0-9.]+/g,' ').replace(/\s+/g,' ').trim(); }
